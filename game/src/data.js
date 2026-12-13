@@ -1,0 +1,160 @@
+// Lentera Banner — data: terrain, unit classes, and the three campaign maps.
+// Every name, class and map here is invented for this game.
+
+export const COLS = 12;
+export const ROWS = 9;
+
+// Terrain: move = movement points to enter (Infinity = impassable),
+// def = damage soaked, avoid = hit-chance penalty for attackers shooting in,
+// rangeBonus = extra attack range for a ranged unit standing here.
+export const TERRAIN = {
+  '.': { name: 'Meadow', move: 1, def: 0, avoid: 0, rangeBonus: 0, blurb: 'Open grass. No cover.' },
+  'r': { name: 'Lantern Road', move: 1, def: 0, avoid: 0, rangeBonus: 0, blurb: 'Fast, but wide open.' },
+  'f': { name: 'Pinewood', move: 2, def: 1, avoid: 20, rangeBonus: 0, blurb: '+1 DEF, attackers −20% hit.' },
+  'h': { name: 'Ember Hill', move: 2, def: 2, avoid: 10, rangeBonus: 1, blurb: '+2 DEF, +1 range for ranged units.' },
+  'w': { name: 'River', move: Infinity, def: 0, avoid: 0, rangeBonus: 0, blurb: 'Impassable. Cross at the bridge.' },
+  'b': { name: 'Stone Bridge', move: 1, def: 0, avoid: 0, rangeBonus: 0, blurb: 'The only way across.' },
+  'F': { name: 'Lantern Fort', move: 1, def: 3, avoid: 15, rangeBonus: 0, heal: 4, blurb: '+3 DEF, heals 4 HP each turn.' },
+  's': { name: 'Ash Sand', move: 2, def: 0, avoid: 5, rangeBonus: 0, blurb: 'Slow going, slight cover.' },
+};
+
+// Unit classes. range is [min, max] Manhattan distance.
+// ability: the unit's signature move, on a cooldown.
+export const CLASSES = {
+  knight: {
+    title: 'Lantern Knight', icon: '⚔', hp: 30, atk: 11, def: 6, spd: 5, skl: 7, move: 4, range: [1, 1],
+    color: '#2f6fd0', accent: '#ffd166',
+    ability: { name: 'Shield Wall', cd: 3, desc: 'Gain +5 DEF and guard adjacent allies (−3 dmg) for 1 turn.' },
+    blurb: 'Armoured wall. Holds the bridge alone.',
+  },
+  archer: {
+    title: 'Kite Archer', icon: '➶', hp: 20, atk: 10, def: 3, spd: 8, skl: 10, move: 5, range: [2, 3],
+    color: '#2e9e5b', accent: '#ffe9a8',
+    ability: { name: 'Sky Volley', cd: 3, desc: 'Rain arrows on a 3×3 area at range 2–4 for 6 damage.' },
+    blurb: 'Deadly from a hill. Cannot counter up close.',
+  },
+  mage: {
+    title: 'Ember Mage', icon: '✦', hp: 18, atk: 13, def: 2, spd: 6, skl: 9, move: 4, range: [1, 2],
+    color: '#8b3fd9', accent: '#ff9f43',
+    ability: { name: 'Ember Nova', cd: 4, desc: 'Blast a cross-shaped area at range 1–3 for 9 damage.' },
+    blurb: 'Fragile, devastating. Fire ignores forest cover.',
+  },
+  cleric: {
+    title: 'Dawn Cleric', icon: '✚', hp: 21, atk: 7, def: 3, spd: 7, skl: 8, move: 5, range: [1, 2],
+    color: '#e8a13a', accent: '#fff3d6',
+    ability: { name: 'Mend', cd: 2, desc: 'Heal an ally within 3 tiles for 14 HP.' },
+    blurb: 'Keeps the banner flying. Light smites too.',
+  },
+  lancer: {
+    title: 'River Lancer', icon: '♞', hp: 25, atk: 10, def: 4, spd: 9, skl: 8, move: 7, range: [1, 1],
+    color: '#0e8fa8', accent: '#b8f1ff',
+    ability: { name: 'Piercing Charge', cd: 3, desc: 'Strike through a line of 3 tiles for 8 damage each.' },
+    blurb: 'Fastest hooves on the river. Hits and runs.',
+  },
+  brute: {
+    title: 'Ash Brute', icon: '🪓', hp: 32, atk: 12, def: 4, spd: 4, skl: 5, move: 4, range: [1, 1],
+    color: '#c0392b', accent: '#ffb3a7',
+    ability: { name: 'Crush', cd: 3, desc: 'A huge overhead swing.' },
+    blurb: 'Slow, huge, hits like a falling gate.',
+  },
+  cutthroat: {
+    title: 'Ash Cutthroat', icon: '🗡', hp: 19, atk: 9, def: 2, spd: 10, skl: 9, move: 6, range: [1, 1],
+    color: '#7a2e35', accent: '#ffd0d0',
+    ability: { name: 'Backstab', cd: 3, desc: 'Extra damage from the flank.' },
+    blurb: 'Fast and cruel. Hunts your wounded.',
+  },
+  ashbow: {
+    title: 'Ash Bowman', icon: '➶', hp: 19, atk: 9, def: 2, spd: 7, skl: 8, move: 5, range: [2, 3],
+    color: '#93502e', accent: '#ffe0b8',
+    ability: { name: 'Volley', cd: 3, desc: 'Arrows from the treeline.' },
+    blurb: 'Shoots from cover, folds in melee.',
+  },
+  shaman: {
+    title: 'Cinder Shaman', icon: '☾', hp: 20, atk: 12, def: 2, spd: 6, skl: 8, move: 4, range: [1, 2],
+    color: '#5b2a86', accent: '#d9b8ff',
+    ability: { name: 'Cinder Hex', cd: 3, desc: 'Burning magic that ignores cover.' },
+    blurb: 'Cinder magic. Armour barely helps.',
+  },
+  warden: {
+    title: 'The Ash Warden', icon: '♜', hp: 46, atk: 14, def: 7, spd: 6, skl: 9, move: 4, range: [1, 2],
+    color: '#3a3f4a', accent: '#ff7847',
+    ability: { name: 'Gate Slam', cd: 3, desc: 'Shakes the whole fort.' },
+    blurb: 'Boss of the Ember Gate. Defeat him to win.',
+  },
+};
+
+export const HEROES = [
+  { id: 'bram', name: 'Bram', cls: 'knight' },
+  { id: 'sinta', name: 'Sinta', cls: 'archer' },
+  { id: 'laras', name: 'Laras', cls: 'mage' },
+  { id: 'tio', name: 'Tio', cls: 'cleric' },
+  { id: 'dimas', name: 'Dimas', cls: 'lancer' },
+];
+
+// Three hand-built maps. Terrain rows are 12 wide, 9 tall.
+// heroes/enemies: [classOrHeroIndex, x, y] spawn points.
+export const MAPS = [
+  {
+    name: 'Map 1 · Bridge of Lanterns',
+    objective: 'Defeat every Ash raider',
+    intro: 'Raiders hold the far bank. Take the bridge — forest and hill are your friends.',
+    terrain: [
+      '..f...ww..f.',
+      '.f....ww.h..',
+      '....h.ww..f.',
+      '..f...bb....',
+      '.rr...bb.f..',
+      '....f.ww....',
+      '.h....ww..h.',
+      '..f...ww.f..',
+      '....f.ww....',
+    ],
+    heroes: [[0, 1, 4], [1, 0, 3], [2, 0, 5], [3, 1, 6], [4, 1, 2]],
+    enemies: [
+      ['brute', 8, 4], ['cutthroat', 9, 3], ['ashbow', 10, 5],
+      ['brute', 9, 6], ['cutthroat', 8, 2], ['shaman', 11, 4],
+    ],
+  },
+  {
+    name: 'Map 2 · Pinewood Ambush',
+    objective: 'Defeat every ambusher',
+    intro: 'The pines hide bowmen. Forest gives +1 DEF and −20% to be hit — use it, or burn it with Laras.',
+    terrain: [
+      'f.f..h..f.f.',
+      '.f.f....f.h.',
+      'f...ff...f..',
+      '..h.ff.f...f',
+      '.f..F...ff..',
+      'f...ff..h.f.',
+      '..f....f...f',
+      '.h.f..f..f..',
+      'f...f....h.f',
+    ],
+    heroes: [[0, 5, 7], [1, 4, 8], [2, 6, 8], [3, 5, 8], [4, 7, 7]],
+    enemies: [
+      ['ashbow', 2, 1], ['ashbow', 9, 1], ['cutthroat', 1, 4], ['cutthroat', 10, 4],
+      ['brute', 5, 2], ['shaman', 6, 1], ['brute', 3, 3], ['cutthroat', 8, 3],
+    ],
+  },
+  {
+    name: 'Map 3 · The Ember Gate',
+    objective: 'Defeat the Ash Warden',
+    intro: 'The Warden waits in his fort (+3 DEF, heals). Lure him out, combo abilities, finish him together.',
+    terrain: [
+      '..f...ss..f.',
+      '.h....ss....',
+      '....f.FF.h..',
+      '..f...FF....',
+      '.rr...ss.f..',
+      '....h.ss....',
+      '.f....ss..h.',
+      '..h...ss.f..',
+      '....f.ss....',
+    ],
+    heroes: [[0, 1, 4], [1, 0, 3], [2, 0, 5], [3, 1, 6], [4, 1, 2]],
+    enemies: [
+      ['warden', 6, 3], ['brute', 5, 4], ['brute', 7, 5], ['ashbow', 8, 2],
+      ['shaman', 8, 6], ['cutthroat', 5, 1], ['cutthroat', 9, 4],
+    ],
+  },
+];
