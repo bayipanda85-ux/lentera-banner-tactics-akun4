@@ -121,16 +121,19 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
   if (allyGuard) reasons.push('Guarded by ally −3 dmg');
   if (magic && terr.def > 0) reasons.push('Magic halves cover');
   let counter = null;
-  if (inRange(map, defender, attacker, defender.x, defender.y)
-      && Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY) >= rangeOf(map, defender)[0]
-      && Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY) <= rangeOf(map, defender)[1]) {
+  const counterDist = Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY);
+  if (counterDist >= rangeOf(map, defender)[0] && counterDist <= rangeOf(map, defender)[1]) {
     const aTerr = terrainAt(map, fromX, fromY);
     const cMagic = ['mage', 'shaman', 'cleric'].includes(defender.cls);
     const cCover = cMagic ? Math.floor(aTerr.def / 2) : aTerr.def;
     const cAvoid = cMagic ? Math.floor(aTerr.avoid / 2) : aTerr.avoid;
+    const aGuard = attacker.guardTurns > 0 ? 5 : 0;
+    const aAllyGuard = units.some((u) => u.alive && u.team === attacker.team && u !== attacker
+      && u.guardTurns > 0 && Math.abs(u.x - fromX) + Math.abs(u.y - fromY) === 1) ? 3 : 0;
     counter = {
-      damage: Math.max(1, defender.atk - attacker.def - cCover),
+      damage: Math.max(1, defender.atk - attacker.def - cCover - aGuard - aAllyGuard),
       hit: clamp(88 + (defender.skl - attacker.spd) * 3 - cAvoid, 35, 100),
+      crit: clamp(5 + defender.skl - attacker.spd, 0, 35),
     };
   }
   return { damage, hit, crit, counter, reasons, kills: damage >= defender.hp };
@@ -190,6 +193,13 @@ export function planEnemyMove(map, units, enemy) {
       if (f.counter) score -= f.counter.damage * (f.counter.hit / 100) * 1.4;
       score += terr.def * 1.5 + terr.avoid / 20;
       if (!best || score > best.score) best = { dest: tile, target: hero, score };
+    }
+  }
+  if (enemy.cls === 'warden') {
+    const nearest = Math.min(...heroes.map((h) => manhattan(enemy, h)));
+    const onFort = map.terrain[enemy.y][enemy.x] === 'F';
+    if (onFort && nearest > 4 && !(best && best.dest.x === enemy.x && best.dest.y === enemy.y)) {
+      return { dest: { x: enemy.x, y: enemy.y, cost: 0 }, target: null, score: 0, holding: true };
     }
   }
   if (best) return best;
