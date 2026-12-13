@@ -1,0 +1,226 @@
+// Lentera Banner — pure tactics engine: pathfinding, ranges, combat forecast,
+// damage resolution and the enemy AI brain. No drawing happens in here.
+
+import { COLS, ROWS, TERRAIN, CLASSES } from './data.js';
+
+export const key = (x, y) => x + ',' + y;
+export const inBoard = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+export const manhattan = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+export function makeUnit(id, name, cls, team, x, y) {
+  const c = CLASSES[cls];
+  return {
+    id, name, cls, team, x, y,
+    hp: c.hp, maxHp: c.hp, atk: c.atk, def: c.def, spd: c.spd, skl: c.skl,
+    move: c.move, range: [...c.range], level: 1, xp: 0,
+    acted: false, moved: false, cd: 0, guardTurns: 0, alive: true,
+    px: x, py: y, // pixel-space position for animation (in tile units)
+    flash: 0, shake: 0,
+  };
+}
+
+export function terrainAt(map, x, y) {
+  return TERRAIN[map.terrain[y][x]] || TERRAIN['.'];
+}
+
+export function unitAt(units, x, y) {
+  return units.find((u) => u.alive && u.x === x && u.y === y) || null;
+}
+
+// Effective attack range: ranged units on a hill reach one tile further.
+export function rangeOf(map, unit, x = unit.x, y = unit.y) {
+  const bonus = unit.range[1] > 1 ? terrainAt(map, x, y).rangeBonus : 0;
+  return [unit.range[0], unit.range[1] + bonus];
+}
+
+export function inRange(map, attacker, target, fromX = attacker.x, fromY = attacker.y) {
+  const d = Math.abs(fromX - target.x) + Math.abs(fromY - target.y);
+  const [lo, hi] = rangeOf(map, attacker, fromX, fromY);
+  return d >= lo && d <= hi;
+}
+
+// Dijkstra over terrain costs. Allies can be passed through but not stopped on;
+// enemies block completely. Returns Map key -> {x, y, cost, prev}.
+export function reachableTiles(map, units, unit) {
+  const start = key(unit.x, unit.y);
+  const dist = new Map([[start, { x: unit.x, y: unit.y, cost: 0, prev: null }]]);
+  const frontier = [{ x: unit.x, y: unit.y, cost: 0 }];
+  while (frontier.length) {
+    frontier.sort((a, b) => a.cost - b.cost);
+    const cur = frontier.shift();
+    if (cur.cost > dist.get(key(cur.x, cur.y)).cost) continue;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cur.x + dx, ny = cur.y + dy;
+      if (!inBoard(nx, ny)) continue;
+      const step = terrainAt(map, nx, ny).move;
+      if (!isFinite(step)) continue;
+      const occ = unitAt(units, nx, ny);
+      if (occ && occ.team !== unit.team) continue;
+      const cost = cur.cost + step;
+      if (cost > unit.move) continue;
+      const k = key(nx, ny);
+      if (!dist.has(k) || cost < dist.get(k).cost) {
+        dist.set(k, { x: nx, y: ny, cost, prev: key(cur.x, cur.y) });
+        frontier.push({ x: nx, y: ny, cost });
+      }
+    }
+  }
+  // Cannot stop on an occupied tile (except your own start).
+  for (const [k, tile] of [...dist]) {
+    const occ = unitAt(units, tile.x, tile.y);
+    if (occ && occ !== unit) dist.delete(k);
+  }
+  return dist;
+}
+
+export function pathTo(reach, x, y) {
+  const path = [];
+  let k = key(x, y);
+  while (k && reach.has(k)) {
+    const t = reach.get(k);
+    path.unshift({ x: t.x, y: t.y });
+    k = t.prev;
+  }
+  return path;
+}
+
+// Every tile this unit could attack from any tile it can reach (the red zone),
+// plus the subset it can attack right now without moving.
+export function attackZones(map, units, unit, reach) {
+  const threat = new Set();
+  const now = new Set();
+  const addFrom = (x, y, set) => {
+    const [lo, hi] = rangeOf(map, unit, x, y);
+    for (let ty = 0; ty < ROWS; ty++) for (let tx = 0; tx < COLS; tx++) {
+      const d = Math.abs(tx - x) + Math.abs(ty - y);
+      if (d >= lo && d <= hi) set.add(key(tx, ty));
+    }
+  };
+  addFrom(unit.x, unit.y, now);
+  for (const t of reach.values()) addFrom(t.x, t.y, threat);
+  return { threat, now };
+}
+
+// Combat forecast: exactly what the panel shows before you commit.
+// Magic (mage/shaman/cleric light) ignores half the terrain cover.
+export function forecast(map, units, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
+  const terr = terrainAt(map, defender.x, defender.y);
+  const magic = ['mage', 'shaman', 'cleric'].includes(attacker.cls);
+  const coverDef = magic ? Math.floor(terr.def / 2) : terr.def;
+  const coverAvoid = magic ? Math.floor(terr.avoid / 2) : terr.avoid;
+  const guardBonus = defender.guardTurns > 0 ? 5 : 0;
+  const allyGuard = units.some((u) => u.alive && u.team === defender.team && u !== defender
+    && u.guardTurns > 0 && manhattan(u, defender) === 1) ? 3 : 0;
+  const damage = Math.max(1, attacker.atk - defender.def - coverDef - guardBonus - allyGuard);
+  const hit = clamp(88 + (attacker.skl - defender.spd) * 3 - coverAvoid, 35, 100);
+  const crit = clamp(5 + attacker.skl - defender.spd, 0, 35);
+  const reasons = [];
+  if (coverAvoid > 0) reasons.push(`${terr.name} cover −${coverAvoid}% hit`);
+  if (coverDef > 0) reasons.push(`${terr.name} +${coverDef} DEF`);
+  if (guardBonus) reasons.push('Shield Wall +5 DEF');
+  if (allyGuard) reasons.push('Guarded by ally −3 dmg');
+  if (magic && terr.def > 0) reasons.push('Magic halves cover');
+  let counter = null;
+  if (inRange(map, defender, attacker, defender.x, defender.y)
+      && Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY) >= rangeOf(map, defender)[0]
+      && Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY) <= rangeOf(map, defender)[1]) {
+    const aTerr = terrainAt(map, fromX, fromY);
+    const cMagic = ['mage', 'shaman', 'cleric'].includes(defender.cls);
+    const cCover = cMagic ? Math.floor(aTerr.def / 2) : aTerr.def;
+    const cAvoid = cMagic ? Math.floor(aTerr.avoid / 2) : aTerr.avoid;
+    counter = {
+      damage: Math.max(1, defender.atk - attacker.def - cCover),
+      hit: clamp(88 + (defender.skl - attacker.spd) * 3 - cAvoid, 35, 100),
+    };
+  }
+  return { damage, hit, crit, counter, reasons, kills: damage >= defender.hp };
+}
+
+export function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// Resolve one strike. rng() returns [0,1). Returns a result the UI narrates,
+// including *why* a shot missed — feedback is a judging criterion.
+export function resolveStrike(map, units, attacker, defender, rng) {
+  const f = forecast(map, units, attacker, defender);
+  const roll = Math.floor(rng() * 100);
+  if (roll >= f.hit) {
+    const why = f.reasons.find((r) => r.includes('hit')) || 'the defender dodged';
+    return { hit: false, damage: 0, crit: false, killed: false, why, forecast: f };
+  }
+  const crit = rng() * 100 < f.crit;
+  const damage = crit ? Math.round(f.damage * 1.6) : f.damage;
+  defender.hp -= damage;
+  defender.flash = 1; defender.shake = 1;
+  const killed = defender.hp <= 0;
+  if (killed) { defender.hp = 0; defender.alive = false; }
+  return { hit: true, damage, crit, killed, why: '', forecast: f };
+}
+
+export function gainXp(unit, amount, events) {
+  if (unit.team !== 'hero' || !unit.alive) return;
+  unit.xp += amount;
+  while (unit.xp >= 100) {
+    unit.xp -= 100;
+    unit.level++;
+    unit.maxHp += 3; unit.hp = Math.min(unit.maxHp, unit.hp + 6);
+    unit.atk += 1; unit.def += unit.level % 2 ? 1 : 0; unit.skl += 1;
+    events.push({ type: 'levelup', unit });
+  }
+}
+
+// Enemy AI: score every (destination, target) pair it can reach this turn —
+// damage dealt, a kill bonus, focus on wounded heroes, minus expected counter
+// damage and a small penalty for ending exposed; prefer defensive terrain.
+// If nothing is attackable, advance toward the nearest hero.
+export function planEnemyMove(map, units, enemy) {
+  const reach = reachableTiles(map, units, enemy);
+  const heroes = units.filter((u) => u.alive && u.team === 'hero');
+  let best = null;
+  for (const tile of reach.values()) {
+    const terr = terrainAt(map, tile.x, tile.y);
+    for (const hero of heroes) {
+      const d = Math.abs(tile.x - hero.x) + Math.abs(tile.y - hero.y);
+      const [lo, hi] = rangeOf(map, enemy, tile.x, tile.y);
+      if (d < lo || d > hi) continue;
+      const f = forecast(map, units, enemy, hero, tile.x, tile.y);
+      let score = f.damage * (f.hit / 100) * 2;
+      if (f.kills) score += 40;
+      score += (1 - hero.hp / hero.maxHp) * 12; // focus the wounded
+      if (hero.cls === 'cleric' || hero.cls === 'mage') score += 5; // hunt the fragile
+      if (f.counter) score -= f.counter.damage * (f.counter.hit / 100) * 1.4;
+      score += terr.def * 1.5 + terr.avoid / 20;
+      if (!best || score > best.score) best = { dest: tile, target: hero, score };
+    }
+  }
+  if (best) return best;
+  // No attack available: close the distance, preferring cover.
+  let bestTile = { x: enemy.x, y: enemy.y, cost: 0 };
+  let bestScore = Infinity;
+  for (const tile of reach.values()) {
+    const nearest = Math.min(...heroes.map((h) => Math.abs(tile.x - h.x) + Math.abs(tile.y - h.y)));
+    const terr = terrainAt(map, tile.x, tile.y);
+    const score = nearest - terr.def * 0.4 - terr.avoid / 100;
+    if (score < bestScore) { bestScore = score; bestTile = tile; }
+  }
+  return { dest: bestTile, target: null, score: 0 };
+}
+
+// Ability target shapes, as tile offsets from the chosen centre.
+export function abilityShape(cls) {
+  if (cls === 'archer') { // Sky Volley: 3x3
+    const cells = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) cells.push([dx, dy]);
+    return cells;
+  }
+  if (cls === 'mage') return [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]; // Ember Nova cross
+  if (cls === 'lancer') return [[0, 0], [1, 0], [2, 0]]; // rotated by direction at cast time
+  return [[0, 0]];
+}
+
+export function abilityRange(cls) {
+  if (cls === 'archer') return [2, 4];
+  if (cls === 'mage') return [1, 3];
+  if (cls === 'cleric') return [0, 3];
+  if (cls === 'lancer') return [1, 1];
+  return [0, 0]; // knight: self
+}
