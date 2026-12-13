@@ -24,7 +24,7 @@ export const CLASSES = {
   knight: {
     title: 'Lantern Knight', icon: '⚔', hp: 30, atk: 11, def: 6, spd: 5, skl: 7, move: 4, range: [1, 1],
     color: '#2f6fd0', accent: '#ffd166',
-    ability: { name: 'Shield Wall', cd: 3, desc: 'Gain +5 DEF and guard adjacent allies (−3 dmg) for 1 turn.' },
+    ability: { name: 'Shield Wall', cd: 3, desc: 'Gain +5 DEF and guard adjacent allies (−3 dmg) through the next enemy phase.' },
     blurb: 'Armoured wall. Holds the bridge alone.',
   },
   archer: {
@@ -37,7 +37,7 @@ export const CLASSES = {
     title: 'Ember Mage', icon: '✦', hp: 18, atk: 13, def: 2, spd: 6, skl: 9, move: 4, range: [1, 2],
     color: '#8b3fd9', accent: '#ff9f43',
     ability: { name: 'Ember Nova', cd: 4, desc: 'Blast a cross-shaped area at range 1–3 for 9 damage.' },
-    blurb: 'Fragile, devastating. Fire ignores forest cover.',
+    blurb: 'Fragile, devastating. Fire halves forest cover.',
   },
   cleric: {
     title: 'Dawn Cleric', icon: '✚', hp: 21, atk: 7, def: 3, spd: 7, skl: 8, move: 5, range: [1, 2],
