@@ -84,9 +84,12 @@ function loadMap(index, keepHeroes = null) {
     }
     S.units.push(u);
   }
+  const nameCount = {};
   m.enemies.forEach(([cls, x, y], i) => {
     const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora', warden: 'Ash Warden' };
-    S.units.push(makeUnit(`e${index}-${i}`, names[cls] || 'Raider', cls, 'enemy', x, y));
+    nameCount[cls] = (nameCount[cls] || 0) + 1;
+    const suffix = nameCount[cls] > 1 ? ' ' + ['II', 'III', 'IV'][nameCount[cls] - 2] : '';
+    S.units.push(makeUnit(`e${index}-${i}`, (names[cls] || 'Raider') + suffix, cls, 'enemy', x, y));
   });
   log(`${m.name} — ${m.objective}.`);
   log(m.intro);
@@ -166,8 +169,8 @@ function strike(attacker, defender, { counter = false } = {}) {
     sfx.miss();
   }
   const events = [];
-  gainXp(attacker, res.killed ? 55 : res.hit ? 30 : 12, events);
-  gainXp(defender, 10, events);
+  gainXp(attacker, res.killed ? 40 : res.hit ? 20 : 8, events);
+  gainXp(defender, 5, events);
   for (const ev of events) {
     const lc = tileCenter(ev.unit.x, ev.unit.y);
     floater(lc.x, lc.y - 78, `★ LEVEL ${ev.unit.level}!`, '#ffd60a', true);
@@ -182,13 +185,15 @@ function attack(attacker, defender) {
   const f = forecast(map(), S.units, attacker, defender);
   const res = strike(attacker, defender);
   if (defender.alive && f.counter && attacker.alive) {
-    setTimeout(() => { if (defender.alive && attacker.alive) { strike(defender, attacker, { counter: true }); checkEnd(); } }, 520);
+    strike(defender, attacker, { counter: true });
+    checkEnd();
   }
   return res;
 }
 
 function moveUnit(u, x, y) {
   S.preMove = { x: u.x, y: u.y };
+  if (S.reach) u.path = pathTo(S.reach, x, y).slice(1);
   u.x = x; u.y = y; u.moved = true;
   sfx.move();
   const terr = terrainAt(map(), x, y);
@@ -210,7 +215,7 @@ function abilityTiles(u, cx, cy) {
 
 function castAbility(u, cx, cy) {
   const ability = CLASSES[u.cls].ability;
-  u.cd = ability.cd + 1; // ticks down at the start of each player phase
+  u.cd = ability.cd; // ticks down at the start of each player phase
   if (u.cls === 'knight') {
     u.guardTurns = 2;
     const c = tileCenter(u.x, u.y);
@@ -231,7 +236,7 @@ function castAbility(u, cx, cy) {
     burst(c.x, c.y - 14, '#7bf1a8', 20, 110);
     sfx.heal();
     log(`${u.name} mends ${target.name} for ${healed} HP (${target.hp}/${target.maxHp}).`);
-    const events = []; gainXp(u, 35, events);
+    const events = []; gainXp(u, 25, events);
     finishAction(u);
     return;
   }
@@ -255,7 +260,7 @@ function castAbility(u, cx, cy) {
   }
   if (u.cls === 'mage') sfx.fire(); else if (u.cls === 'archer') sfx.bow(); else sfx.sword();
   log(`${u.name} uses ${ability.name}!${hitAny ? '' : ' It hits no one.'}`);
-  const events = []; gainXp(u, hitAny ? 40 : 10, events);
+  const events = []; gainXp(u, hitAny ? 30 : 8, events);
   for (const ev of events) log(`${ev.unit.name} reaches level ${ev.unit.level}!`);
   finishAction(u);
 }
@@ -287,7 +292,9 @@ async function runEnemyPhase() {
   for (const enemy of enemies()) {
     if (!enemy.alive || S.phase !== 'enemy') continue;
     const plan = planEnemyMove(map(), S.units, enemy);
+    if (plan.holding) log('The Ash Warden holds his fort, waiting. Lure him out or storm it together.');
     if (plan.dest.x !== enemy.x || plan.dest.y !== enemy.y) {
+      enemy.path = pathTo(reachableTiles(map(), S.units, enemy), plan.dest.x, plan.dest.y).slice(1);
       enemy.x = plan.dest.x; enemy.y = plan.dest.y;
       sfx.move();
       await wait(430);
@@ -416,19 +423,19 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'tab') {
     e.preventDefault();
     const ready = heroes().filter((h) => h.alive && !h.acted);
-    if (ready.length) {
+    if (ready.length && S.phase === 'player' && !S.busy) {
       const idx = ready.findIndex((h) => h.id === S.selectedId);
       selectUnit(ready[(idx + 1) % ready.length]);
     }
   } else if (k === 'e') endPlayerPhase();
-  else if (k === 'w') { const u = selected(); if (u) { log(`${u.name} waits.`); finishAction(u); } }
+  else if (k === 'w') { const u = selected(); if (u && S.phase === 'player' && !S.busy) { log(`${u.name} waits.`); finishAction(u); } }
   else if (k === 'q') tryAbility();
   else if (k === 'm') { log(toggleMute() ? 'Sound off.' : 'Sound on.'); }
   else if (k === 'h') S.help = !S.help;
   else if (k === 'r') { loadMap(S.mapIndex); log('Map restarted.'); }
   else if (['1', '2', '3', '4', '5'].includes(k)) {
     const h = heroes()[Number(k) - 1];
-    if (h && h.alive && !h.acted) selectUnit(h);
+    if (h && h.alive && !h.acted && S.phase === 'player' && !S.busy) selectUnit(h);
   }
 });
 
@@ -671,7 +678,7 @@ function drawPanel(t) {
     text(`⚔ FORECAST  ${fcA.name} → ${fcD.name}`, px + 12, y + 16, 15, '#ffc9c2', 'left', '800');
     text(`Damage ${fc.damage}${fc.kills ? '  ☠ LETHAL' : ''}   Hit ${fc.hit}%   Crit ${fc.crit}%`,
       px + 12, y + 40, 16.5, '#ffffff', 'left', '800');
-    text(fc.counter ? `Counter: ${fc.counter.damage} dmg at ${fc.counter.hit}% — ${fcD.name} strikes back!`
+    text(fc.counter ? `Counter: ${fc.counter.damage} dmg at ${fc.counter.hit}% (crit ${fc.counter.crit}%) — strikes back!`
       : 'No counter — safe shot! 🎯', px + 12, y + 62, 13.5, fc.counter ? '#ffd9a8' : '#7bf1a8', 'left', '700');
     if (fc.reasons.length) text(fc.reasons.join(' · '), px + 12, y + 81, 12, '#bcd6f5', 'left', '600');
     y += 102;
@@ -721,6 +728,7 @@ function drawPanel(t) {
   y += 17;
   const lines = S.log.slice(-4);
   for (const line of lines) {
+    if (y > OY + ROWS * TILE - 24) break;
     y = wrap(line, px, y, pw, 13, '#d7e7f8', 17, '500');
   }
 }
@@ -860,12 +868,12 @@ function stageShot(name) {
     place('bram', 5, 4); place('sinta', 4, 2); place('laras', 3, 5, 15);
     place('tio', 4, 6); place('dimas', 5, 3, 21);
     place('e0-0', 7, 4, 24); place('e0-1', 8, 3); place('e0-2', 9, 5);
-    place('e0-3', 8, 6, 18); place('e0-4', 7, 2); place('e0-5', 10, 4);
+    place('e0-3', 8, 6, 18); place('e0-4', 8, 2); place('e0-5', 10, 4);
     S.units.find((u) => u.id === 'bram').guardTurns = 1;
     const sinta = S.units.find((u) => u.id === 'sinta');
     sinta.level = 2;
     selectUnit(sinta);
-    S.hover = { x: 7, y: 2 }; S.cursor = S.hover; // forecast vs cutthroat in range
+    S.hover = { x: 8, y: 2 }; S.cursor = S.hover; // forecast vs cutthroat in range
     S.banner = ''; S.log = [
       'Bram holds the bridge in Shield Wall. 🛡',
       'Sinta forecast vs Vex: 88% to hit, no counter — safe shot.',
@@ -906,7 +914,7 @@ function stageShot(name) {
     S.bannerUntil = performance.now() + 60000;
     S.log = [
       'The Warden leaves his fort (+3 DEF, heals) to crush Bram.',
-      'Shield Wall + forest: Bram takes almost nothing. 🛡',
+      'Shield Wall is up: Bram takes almost nothing. 🛡',
       'Next turn: Nova + Volley + Charge — finish him together!',
     ];
   } else if (name === 'victory') {
@@ -931,10 +939,13 @@ function frame(now) {
   const t = now / 1000;
   // smooth unit movement + decay flashes
   for (const u of S.units) {
-    u.px += (u.x - u.px) * Math.min(1, dt * 9);
-    u.py += (u.y - u.py) * Math.min(1, dt * 9);
-    if (Math.abs(u.x - u.px) < 0.01) u.px = u.x;
-    if (Math.abs(u.y - u.py) < 0.01) u.py = u.y;
+    const wp = u.path && u.path.length ? u.path[0] : { x: u.x, y: u.y };
+    u.px += (wp.x - u.px) * Math.min(1, dt * 10);
+    u.py += (wp.y - u.py) * Math.min(1, dt * 10);
+    if (Math.abs(wp.x - u.px) < 0.06 && Math.abs(wp.y - u.py) < 0.06) {
+      u.px = wp.x; u.py = wp.y;
+      if (u.path && u.path.length) u.path.shift();
+    }
     u.flash = Math.max(0, u.flash - dt * 2.6);
     u.shake = Math.max(0, u.shake - dt * 2.2);
   }
