@@ -14,6 +14,7 @@ export function makeUnit(id, name, cls, team, x, y) {
     hp: c.hp, maxHp: c.hp, atk: c.atk, def: c.def, spd: c.spd, skl: c.skl,
     move: c.move, range: [...c.range], level: 1, xp: 0,
     acted: false, moved: false, cd: 0, guardTurns: 0, alive: true,
+    status: { burn: 0, root: 0, shield: 0 }, promoted: false, promotionTitle: '',
     px: x, py: y, // pixel-space position for animation (in tile units)
     flash: 0, shake: 0,
   };
@@ -57,7 +58,7 @@ export function reachableTiles(map, units, unit) {
       const occ = unitAt(units, nx, ny);
       if (occ && occ.team !== unit.team) continue;
       const cost = cur.cost + step;
-      if (cost > unit.move) continue;
+      if (cost > (unit.status && unit.status.root > 0 ? Math.max(1, Math.ceil(unit.move / 2)) : unit.move)) continue;
       const k = key(nx, ny);
       if (!dist.has(k) || cost < dist.get(k).cost) {
         dist.set(k, { x: nx, y: ny, cost, prev: key(cur.x, cur.y) });
@@ -101,6 +102,22 @@ export function attackZones(map, units, unit, reach) {
   return { threat, now };
 }
 
+// Flanking: an ally of the attacker beside the defender opens the guard
+// (+2 damage, +10% hit). High ground: attacking downhill from an Ember
+// Hill adds +1 damage and +5% hit. Both are named in the forecast.
+export function flankBonus(units, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
+  const helper = units.find((u) => u.alive && u.team === attacker.team && u !== attacker
+    && Math.abs(u.x - defender.x) + Math.abs(u.y - defender.y) === 1
+    && !(u.x === fromX && u.y === fromY));
+  return helper ? { damage: 2, hit: 10, helper } : { damage: 0, hit: 0, helper: null };
+}
+
+export function highGroundBonus(map, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
+  const a = map.terrain[fromY] && map.terrain[fromY][fromX];
+  const d = map.terrain[defender.y] && map.terrain[defender.y][defender.x];
+  return a === 'h' && d !== 'h' ? { damage: 1, hit: 5 } : { damage: 0, hit: 0 };
+}
+
 // Combat forecast: exactly what the panel shows before you commit.
 // Magic (mage/shaman/cleric light) ignores half the terrain cover.
 export function forecast(map, units, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
@@ -111,8 +128,11 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
   const guardBonus = defender.guardTurns > 0 ? 5 : 0;
   const allyGuard = units.some((u) => u.alive && u.team === defender.team && u !== defender
     && u.guardTurns > 0 && manhattan(u, defender) === 1) ? 3 : 0;
-  const damage = Math.max(1, attacker.atk - defender.def - coverDef - guardBonus - allyGuard);
-  const hit = clamp(88 + (attacker.skl - defender.spd) * 3 - coverAvoid, 35, 100);
+  const flank = flankBonus(units, attacker, defender, fromX, fromY);
+  const high = highGroundBonus(map, attacker, defender, fromX, fromY);
+  const shieldBonus = defender.status && defender.status.shield > 0 ? 4 : 0;
+  const damage = Math.max(1, attacker.atk - defender.def - coverDef - guardBonus - allyGuard - shieldBonus + flank.damage + high.damage);
+  const hit = clamp(88 + (attacker.skl - defender.spd) * 3 - coverAvoid + flank.hit + high.hit, 35, 100);
   const crit = clamp(5 + attacker.skl - defender.spd, 0, 35);
   const reasons = [];
   if (coverAvoid > 0) reasons.push(`${terr.name} cover −${coverAvoid}% hit`);
@@ -120,6 +140,9 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
   if (guardBonus) reasons.push('Shield Wall +5 DEF');
   if (allyGuard) reasons.push('Guarded by ally −3 dmg');
   if (magic && terr.def > 0) reasons.push('Magic halves cover');
+  if (flank.helper) reasons.push(`Flanking with ${flank.helper.name} +2 dmg/+10% hit`);
+  if (high.damage) reasons.push('High ground +1 dmg/+5% hit');
+  if (shieldBonus) reasons.push('Shield status −4 dmg');
   let counter = null;
   const counterDist = Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY);
   if (counterDist >= rangeOf(map, defender)[0] && counterDist <= rangeOf(map, defender)[1]) {
@@ -130,9 +153,11 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
     const aGuard = attacker.guardTurns > 0 ? 5 : 0;
     const aAllyGuard = units.some((u) => u.alive && u.team === attacker.team && u !== attacker
       && u.guardTurns > 0 && Math.abs(u.x - fromX) + Math.abs(u.y - fromY) === 1) ? 3 : 0;
+    const cFlank = flankBonus(units, defender, { ...attacker, x: fromX, y: fromY });
+    const cShield = attacker.status && attacker.status.shield > 0 ? 4 : 0;
     counter = {
-      damage: Math.max(1, defender.atk - attacker.def - cCover - aGuard - aAllyGuard),
-      hit: clamp(88 + (defender.skl - attacker.spd) * 3 - cAvoid, 35, 100),
+      damage: Math.max(1, defender.atk - attacker.def - cCover - aGuard - aAllyGuard - cShield + cFlank.damage),
+      hit: clamp(88 + (defender.skl - attacker.spd) * 3 - cAvoid + cFlank.hit, 35, 100),
       crit: clamp(5 + defender.skl - attacker.spd, 0, 35),
     };
   }
@@ -192,6 +217,9 @@ export function planEnemyMove(map, units, enemy) {
       if (hero.cls === 'cleric' || hero.cls === 'mage') score += 5; // hunt the fragile
       if (f.counter) score -= f.counter.damage * (f.counter.hit / 100) * 1.4;
       score += terr.def * 1.5 + terr.avoid / 20;
+      if (flankBonus(units, enemy, hero, tile.x, tile.y).helper) score += 6; // take the flank
+      if (hero.status && hero.status.shield > 0) score -= 5; // shielded heroes are poor targets
+      if (enemy.cls === 'shaman' && !(hero.status && hero.status.burn > 0)) score += 4; // spread burn
       if (!best || score > best.score) best = { dest: tile, target: hero, score };
     }
   }
