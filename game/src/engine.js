@@ -112,6 +112,34 @@ export function flankBonus(units, attacker, defender, fromX = attacker.x, fromY 
   return helper ? { damage: 2, hit: 10, helper } : { damage: 0, hit: 0, helper: null };
 }
 
+// Bond: fighting shoulder-to-shoulder with a living ally steadies the
+// strike (+5% hit, +3% crit). Rewards keeping the banner line together
+// instead of sending heroes off alone — and raiders get it too.
+export function bondBonus(units, attacker, fromX = attacker.x, fromY = attacker.y) {
+  const ally = units.find((u) => u.alive && u.team === attacker.team && u !== attacker
+    && Math.abs(u.x - fromX) + Math.abs(u.y - fromY) === 1);
+  return ally ? { hit: 5, crit: 3, ally } : { hit: 0, crit: 0, ally: null };
+}
+
+// Weather modifiers, named in the forecast so the two-turn weather cycle
+// is a planning input, never a hidden dice roll.
+export function weatherBonus(weather, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
+  const out = { damage: 0, hit: 0, crit: 0, reason: '' };
+  if (!weather || weather.id === 'clear') {
+    if (attacker.team === 'hero') { out.hit = 5; out.reason = '☀ Dawn Clear: heroes +5% hit'; }
+    return out;
+  }
+  const dist = Math.abs(fromX - defender.x) + Math.abs(fromY - defender.y);
+  const magic = ['mage', 'shaman', 'cleric', 'pyre', 'sovereign'].includes(attacker.cls);
+  if (weather.id === 'mist' && dist > 1) { out.hit = -12; out.reason = '🌫 Lantern Mist: ranged −12% hit'; }
+  if (weather.id === 'ember' && magic) { out.damage = 2; out.reason = '🌋 Ember Rain: magic +2 dmg'; }
+  if (weather.id === 'wind' && (attacker.cls === 'archer' || attacker.cls === 'ashbow')) {
+    out.hit = -15; out.reason = '🌬 Ash Wind: arrows −15% hit';
+  }
+  if (weather.id === 'wind' && attacker.cls === 'lancer') { out.damage = 2; out.reason = '🌬 Ash Wind: charge +2 dmg'; }
+  return out;
+}
+
 export function highGroundBonus(map, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
   const a = map.terrain[fromY] && map.terrain[fromY][fromX];
   const d = map.terrain[defender.y] && map.terrain[defender.y][defender.x];
@@ -120,9 +148,9 @@ export function highGroundBonus(map, attacker, defender, fromX = attacker.x, fro
 
 // Combat forecast: exactly what the panel shows before you commit.
 // Magic (mage/shaman/cleric light) ignores half the terrain cover.
-export function forecast(map, units, attacker, defender, fromX = attacker.x, fromY = attacker.y) {
+export function forecast(map, units, attacker, defender, fromX = attacker.x, fromY = attacker.y, weather = null) {
   const terr = terrainAt(map, defender.x, defender.y);
-  const magic = ['mage', 'shaman', 'cleric'].includes(attacker.cls);
+  const magic = ['mage', 'shaman', 'cleric', 'pyre', 'sovereign'].includes(attacker.cls);
   const coverDef = magic ? Math.floor(terr.def / 2) : terr.def;
   const coverAvoid = magic ? Math.floor(terr.avoid / 2) : terr.avoid;
   const guardBonus = defender.guardTurns > 0 ? 5 : 0;
@@ -131,9 +159,11 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
   const flank = flankBonus(units, attacker, defender, fromX, fromY);
   const high = highGroundBonus(map, attacker, defender, fromX, fromY);
   const shieldBonus = defender.status && defender.status.shield > 0 ? 4 : 0;
-  const damage = Math.max(1, attacker.atk - defender.def - coverDef - guardBonus - allyGuard - shieldBonus + flank.damage + high.damage);
-  const hit = clamp(88 + (attacker.skl - defender.spd) * 3 - coverAvoid + flank.hit + high.hit, 35, 100);
-  const crit = clamp(5 + attacker.skl - defender.spd, 0, 35);
+  const bond = bondBonus(units, attacker, fromX, fromY);
+  const wx = weatherBonus(weather, attacker, defender, fromX, fromY);
+  const damage = Math.max(1, attacker.atk - defender.def - coverDef - guardBonus - allyGuard - shieldBonus + flank.damage + high.damage + wx.damage);
+  const hit = clamp(88 + (attacker.skl - defender.spd) * 3 - coverAvoid + flank.hit + high.hit + bond.hit + wx.hit, 35, 100);
+  const crit = clamp(5 + attacker.skl - defender.spd + bond.crit + wx.crit, 0, 35);
   const reasons = [];
   if (coverAvoid > 0) reasons.push(`${terr.name} cover −${coverAvoid}% hit`);
   if (coverDef > 0) reasons.push(`${terr.name} +${coverDef} DEF`);
@@ -143,11 +173,13 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
   if (flank.helper) reasons.push(`Flanking with ${flank.helper.name} +2 dmg/+10% hit`);
   if (high.damage) reasons.push('High ground +1 dmg/+5% hit');
   if (shieldBonus) reasons.push('Shield status −4 dmg');
+  if (bond.ally) reasons.push(`Bond with ${bond.ally.name} +5% hit/+3% crit`);
+  if (wx.reason) reasons.push(wx.reason);
   let counter = null;
   const counterDist = Math.abs(defender.x - fromX) + Math.abs(defender.y - fromY);
   if (counterDist >= rangeOf(map, defender)[0] && counterDist <= rangeOf(map, defender)[1]) {
     const aTerr = terrainAt(map, fromX, fromY);
-    const cMagic = ['mage', 'shaman', 'cleric'].includes(defender.cls);
+    const cMagic = ['mage', 'shaman', 'cleric', 'pyre', 'sovereign'].includes(defender.cls);
     const cCover = cMagic ? Math.floor(aTerr.def / 2) : aTerr.def;
     const cAvoid = cMagic ? Math.floor(aTerr.avoid / 2) : aTerr.avoid;
     const aGuard = attacker.guardTurns > 0 ? 5 : 0;
@@ -155,10 +187,12 @@ export function forecast(map, units, attacker, defender, fromX = attacker.x, fro
       && u.guardTurns > 0 && Math.abs(u.x - fromX) + Math.abs(u.y - fromY) === 1) ? 3 : 0;
     const cFlank = flankBonus(units, defender, { ...attacker, x: fromX, y: fromY });
     const cShield = attacker.status && attacker.status.shield > 0 ? 4 : 0;
+    const cBond = bondBonus(units, defender);
+    const cWx = weatherBonus(weather, defender, { ...attacker, x: fromX, y: fromY });
     counter = {
-      damage: Math.max(1, defender.atk - attacker.def - cCover - aGuard - aAllyGuard - cShield + cFlank.damage),
-      hit: clamp(88 + (defender.skl - attacker.spd) * 3 - cAvoid + cFlank.hit, 35, 100),
-      crit: clamp(5 + defender.skl - attacker.spd, 0, 35),
+      damage: Math.max(1, defender.atk - attacker.def - cCover - aGuard - aAllyGuard - cShield + cFlank.damage + cWx.damage),
+      hit: clamp(88 + (defender.skl - attacker.spd) * 3 - cAvoid + cFlank.hit + cBond.hit + cWx.hit, 35, 100),
+      crit: clamp(5 + defender.skl - attacker.spd + cBond.crit, 0, 35),
     };
   }
   return { damage, hit, crit, counter, reasons, kills: damage >= defender.hp };
@@ -168,8 +202,8 @@ export function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
 // Resolve one strike. rng() returns [0,1). Returns a result the UI narrates,
 // including *why* a shot missed — feedback is a judging criterion.
-export function resolveStrike(map, units, attacker, defender, rng) {
-  const f = forecast(map, units, attacker, defender);
+export function resolveStrike(map, units, attacker, defender, rng, weather = null) {
+  const f = forecast(map, units, attacker, defender, attacker.x, attacker.y, weather);
   const roll = Math.floor(rng() * 100);
   if (roll >= f.hit) {
     const why = f.reasons.find((r) => r.includes('hit')) || 'the defender dodged';
@@ -200,7 +234,7 @@ export function gainXp(unit, amount, events) {
 // damage dealt, a kill bonus, focus on wounded heroes, minus expected counter
 // damage and a small penalty for ending exposed; prefer defensive terrain.
 // If nothing is attackable, advance toward the nearest hero.
-export function planEnemyMove(map, units, enemy) {
+export function planEnemyMove(map, units, enemy, weather = null) {
   const reach = reachableTiles(map, units, enemy);
   const heroes = units.filter((u) => u.alive && u.team === 'hero');
   let best = null;
@@ -210,7 +244,7 @@ export function planEnemyMove(map, units, enemy) {
       const d = Math.abs(tile.x - hero.x) + Math.abs(tile.y - hero.y);
       const [lo, hi] = rangeOf(map, enemy, tile.x, tile.y);
       if (d < lo || d > hi) continue;
-      const f = forecast(map, units, enemy, hero, tile.x, tile.y);
+      const f = forecast(map, units, enemy, hero, tile.x, tile.y, weather);
       let score = f.damage * (f.hit / 100) * 2;
       if (f.kills) score += 40;
       score += (1 - hero.hp / hero.maxHp) * 12; // focus the wounded
@@ -223,7 +257,7 @@ export function planEnemyMove(map, units, enemy) {
       if (!best || score > best.score) best = { dest: tile, target: hero, score };
     }
   }
-  if (enemy.cls === 'warden') {
+  if (enemy.cls === 'warden' || enemy.cls === 'sovereign') {
     const nearest = Math.min(...heroes.map((h) => manhattan(enemy, h)));
     const onFort = map.terrain[enemy.y][enemy.x] === 'F';
     if (onFort && nearest > 4 && !(best && best.dest.x === enemy.x && best.dest.y === enemy.y)) {
@@ -261,4 +295,17 @@ export function abilityRange(cls) {
   if (cls === 'cleric') return [0, 3];
   if (cls === 'lancer') return [1, 1];
   return [0, 0]; // knight: self
+}
+
+// Every tile any living enemy could strike next phase (move + range),
+// the union behind the player's [T] threat overlay. Standing outside it
+// is the one guaranteed-safe plan; inside it, read the intent arrows.
+export function enemyThreatTiles(map, units) {
+  const threat = new Set();
+  for (const enemy of units) {
+    if (!enemy.alive || enemy.team !== 'enemy') continue;
+    const reach = reachableTiles(map, units, enemy);
+    for (const k of attackZones(map, units, enemy, reach).threat) threat.add(k);
+  }
+  return threat;
 }
