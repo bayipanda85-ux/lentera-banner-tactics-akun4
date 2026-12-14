@@ -10,6 +10,11 @@ function hash(x, y) {
   return ((h ^ (h >> 16)) >>> 0) / 4294967295;
 }
 
+function textVent(ctx, x, y) {
+  ctx.fillStyle = '#ffd60a'; ctx.font = '800 13px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('⚠', x, y);
+}
+
 export function drawTerrain(ctx, code, px, py, size, x, y, t) {
   const checker = (x + y) % 2 === 0;
   let base = checker ? '#8fd06a' : '#82c45e';
@@ -100,6 +105,20 @@ export function drawTerrain(ctx, code, px, py, size, x, y, t) {
     ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#5a4632'; ctx.fillRect(px + size / 2 - 7, py + size - 24, 14, 20);
     drawLantern(ctx, px + size - 14, py + 20, t + y * 2);
+  }
+  if (code === 'x') { // ember vent: cracked black rock, glowing fissures
+    ctx.fillStyle = '#4a3a34'; ctx.fillRect(px, py, size, size);
+    ctx.strokeStyle = '#ff6b35'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    const glow = 0.65 + Math.sin(t * 3 + x * 2 + y) * 0.35;
+    ctx.globalAlpha = glow;
+    ctx.beginPath();
+    ctx.moveTo(px + 10, py + size - 12); ctx.lineTo(px + size * 0.42, py + size * 0.55);
+    ctx.lineTo(px + size * 0.55, py + size * 0.72); ctx.lineTo(px + size - 12, py + 14);
+    ctx.moveTo(px + size * 0.42, py + size * 0.55); ctx.lineTo(px + 16, py + 16);
+    ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ffd60a';
+    ctx.beginPath(); ctx.arc(px + size * 0.42, py + size * 0.55, 4.5, 0, 7); ctx.fill();
+    textVent(ctx, px + size - 11, py + 12);
   }
   if (code === 's') {
     ctx.fillStyle = 'rgba(170,130,70,.55)';
