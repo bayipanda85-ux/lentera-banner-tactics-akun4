@@ -4,14 +4,31 @@
 // level-3 promotions, three difficulties, and the end-of-campaign rating.
 // Everything here is deterministic and unit-testable without a canvas.
 
-import { manhattan, planEnemyMove, forecast, flankBonus, highGroundBonus } from './engine.js';
-export { flankBonus, highGroundBonus };
+import { manhattan, planEnemyMove, forecast, flankBonus, highGroundBonus, bondBonus, weatherBonus } from './engine.js';
+export { flankBonus, highGroundBonus, bondBonus, weatherBonus };
 
 export const DIFFICULTIES = [
   { name: 'Story', enemyHp: 0.85, enemyAtk: -1, blurb: 'Gentler raiders, same maps.' },
   { name: 'Normal', enemyHp: 1, enemyAtk: 0, blurb: 'The intended campaign.' },
   { name: 'Ashen', enemyHp: 1.25, enemyAtk: 2, blurb: 'Tougher, harder-hitting Ash forces.' },
 ];
+
+// Two-turn weather cycle. Each map starts at its own point in the cycle;
+// the panel always names the current weather and the forecast prices it in,
+// so a mist turn is when you close to melee and an ember turn is Laras' turn.
+export const WEATHERS = [
+  { id: 'clear', icon: '☀', name: 'Dawn Clear', blurb: 'Heroes +5% hit. The lanterns burn steady.' },
+  { id: 'mist', icon: '🌫', name: 'Lantern Mist', blurb: 'Ranged attacks −12% hit. Close in or hold cover.' },
+  { id: 'ember', icon: '🌋', name: 'Ember Rain', blurb: 'Magic +2 damage, burn ticks for 3. Laras and shamans feast.' },
+  { id: 'wind', icon: '🌬', name: 'Ash Wind', blurb: 'Arrows −15% hit, lancer charges +2 damage.' },
+];
+export function weatherFor(map, turn) {
+  const start = map && Number.isInteger(map.weatherStart) ? map.weatherStart : 0;
+  return WEATHERS[(start + Math.floor((Math.max(1, turn) - 1) / 2)) % WEATHERS.length];
+}
+export function nextWeatherIn(map, turn) {
+  return turn % 2 === 1 ? 2 : 1; // turns until the cycle advances
+}
 
 export function applyDifficulty(units, difficultyIndex) {
   const d = DIFFICULTIES[difficultyIndex] || DIFFICULTIES[1];
@@ -86,13 +103,13 @@ export function statusLabel(unit) {
 }
 
 // Tick burn/root/shield at phase start; returns narration events.
-export function tickStatuses(units) {
+export function tickStatuses(units, burnDamage = 2) {
   const events = [];
   for (const u of units) {
     if (!u.alive || !u.status) continue;
     if (u.status.burn > 0) {
-      u.hp -= 2; u.flash = 1;
-      events.push({ type: 'burn', unit: u, damage: 2, killed: u.hp <= 0 });
+      u.hp -= burnDamage; u.flash = 1;
+      events.push({ type: 'burn', unit: u, damage: burnDamage, killed: u.hp <= 0 });
       if (u.hp <= 0) { u.hp = 0; u.alive = false; }
       u.status.burn--;
     }
@@ -109,13 +126,13 @@ export function effectiveMove(unit) {
 // Enemy intent: exactly what each raider plans to do next phase, computed
 // with the same AI that will move them — telegraphed with arrows on the board
 // and listed in the panel, so positioning is a readable puzzle.
-export function enemyIntents(map, units) {
+export function enemyIntents(map, units, weather = null) {
   const intents = [];
   for (const enemy of units) {
     if (!enemy.alive || enemy.team !== 'enemy') continue;
-    const plan = planEnemyMove(map, units, enemy);
+    const plan = planEnemyMove(map, units, enemy, weather);
     if (plan.target && plan.target.alive) {
-      const f = forecast(map, units, enemy, plan.target, plan.dest.x, plan.dest.y);
+      const f = forecast(map, units, enemy, plan.target, plan.dest.x, plan.dest.y, weather);
       intents.push({
         enemy, target: plan.target, dest: plan.dest,
         damage: f.damage, hit: f.hit, lethal: f.kills,
@@ -178,7 +195,7 @@ export function unleashSurge(state, units) {
 
 export function objectiveProgress(map, units, turn) {
   const enemiesAlive = units.filter((u) => u.alive && u.team === 'enemy').length;
-  const boss = units.find((u) => u.alive && (u.cls === 'warden' || u.cls === 'keeper'));
+  const boss = units.find((u) => u.alive && ['warden', 'keeper', 'sovereign'].includes(u.cls));
   const next = nextReinforcement(map, turn);
   return {
     enemiesAlive,
