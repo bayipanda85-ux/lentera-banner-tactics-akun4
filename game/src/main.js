@@ -1,8 +1,9 @@
 // Lentera Banner — Emberfall Tactics.
-// A complete turn-based tactics game: 5 heroes, 3 hand-built maps, terrain
-// that changes the plan, damage forecasts before you commit, signature
-// abilities that combo, an enemy AI that focuses your wounded, XP and levels,
-// and a boss in a fort at the end. Mouse + keyboard, no network, no assets.
+// A complete turn-based tactics game: 5 heroes, 4 hand-built maps, terrain
+// that changes the plan, damage forecasts before you commit, flanking and
+// high ground, burn/root/shield status effects, telegraphed enemy intent,
+// timed reinforcements, a Banner Surge combo meter, level-3 promotions,
+// three difficulties, and two bosses. Mouse + keyboard, no network, no assets.
 
 import { COLS, ROWS, TERRAIN, CLASSES, HEROES, MAPS } from './data.js';
 import {
@@ -10,7 +11,12 @@ import {
   reachableTiles, pathTo, attackZones, forecast, resolveStrike, gainXp,
   planEnemyMove, abilityShape, abilityRange, clamp,
 } from './engine.js';
-import { drawTerrain, drawUnit, drawLantern, roundRect } from './art.js';
+import { drawTerrain, drawUnit, drawLantern, drawIntentArrow, roundRect } from './art.js';
+import {
+  DIFFICULTIES, applyDifficulty, applyPromotion, applyStatus, cleanseStatuses,
+  statusLabel, tickStatuses, enemyIntents, intentSummary, reinforcementPlan,
+  chargeCombo, unleashSurge, objectiveProgress, battleRating,
+} from './systems.js';
 import { sfx, startMusic, toggleMute, isMuted } from './audio.js';
 
 const W = 1280, H = 720;
@@ -39,6 +45,7 @@ const S = {
   floaters: [], particles: [], log: [],
   banner: '', bannerUntil: 0, help: false, busy: false,
   kills: 0, heroesLost: 0, startedAt: performance.now(),
+  combo: 0, difficulty: 1, intents: [], totalTurns: 0,
   buttons: [], // {x,y,w,h,label,action,disabled,primary}
 };
 const map = () => MAPS[S.mapIndex];
@@ -80,19 +87,23 @@ function loadMap(index, keepHeroes = null) {
     if (kept) { // carry level/XP between maps, heal 60% of missing HP
       u.level = kept.level; u.xp = kept.xp; u.maxHp = kept.maxHp;
       u.atk = kept.atk; u.def = kept.def; u.skl = kept.skl;
+      u.promoted = kept.promoted; u.promotionTitle = kept.promotionTitle;
       u.hp = kept.alive ? Math.min(u.maxHp, kept.hp + Math.ceil((u.maxHp - kept.hp) * 0.6)) : Math.ceil(u.maxHp / 2);
     }
     S.units.push(u);
   }
   const nameCount = {};
   m.enemies.forEach(([cls, x, y], i) => {
-    const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora', warden: 'Ash Warden' };
+    const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora', warden: 'Ash Warden', keeper: 'Ash Keeper' };
     nameCount[cls] = (nameCount[cls] || 0) + 1;
     const suffix = nameCount[cls] > 1 ? ' ' + ['II', 'III', 'IV'][nameCount[cls] - 2] : '';
     S.units.push(makeUnit(`e${index}-${i}`, (names[cls] || 'Raider') + suffix, cls, 'enemy', x, y));
   });
-  log(`${m.name} — ${m.objective}.`);
+  applyDifficulty(S.units, S.difficulty);
+  refreshIntents();
+  log(`${m.name} — ${m.objective}. (${DIFFICULTIES[S.difficulty].name})`);
   log(m.intro);
+  for (const r of m.reinforcements || []) log(`⚠ ${r.warn}`);
   banner(m.name.toUpperCase(), 1900);
 }
 
@@ -105,6 +116,10 @@ function refreshZones() {
   S.zones = attackZones(map(), S.units, u, S.reach);
 }
 
+function refreshIntents() {
+  S.intents = S.phase === 'player' ? enemyIntents(map(), S.units) : [];
+}
+
 function selectUnit(u) {
   S.selectedId = u ? u.id : null;
   S.mode = 'select'; S.preMove = null;
@@ -114,6 +129,7 @@ function selectUnit(u) {
 
 function finishAction(u) {
   u.acted = true; u.moved = false;
+  refreshIntents();
   S.selectedId = null; S.mode = 'select'; S.reach = null; S.zones = null; S.preMove = null;
   checkEnd();
   if (S.phase === 'player' && heroes().every((h) => !h.alive || h.acted)) {
@@ -124,14 +140,14 @@ function finishAction(u) {
 
 function checkEnd() {
   if (S.phase === 'victory' || S.phase === 'defeat') return true;
-  const boss = enemies().find((e) => e.cls === 'warden');
+  const boss = enemies().find((e) => e.cls === 'warden' || e.cls === 'keeper');
   const won = boss ? !boss.alive : enemies().every((e) => !e.alive);
   if (won) {
     S.phase = S.mapIndex >= MAPS.length - 1 ? 'victory' : 'mapclear';
     banner(S.phase === 'victory' ? '✦ THE BANNER FLIES AGAIN!' : '✦ MAP CLEAR!', 3200);
     sfx.victory();
     for (const h of heroes()) if (h.alive) burst(...Object.values(tileCenter(h.x, h.y)), '#ffd60a', 22, 170);
-    log(S.phase === 'victory' ? 'The Ash Warden falls. Campaign complete!' : 'Map clear! Heroes heal and march on.');
+    log(S.phase === 'victory' ? 'The Ash Keeper falls. Every lantern burns again — campaign complete!' : 'Map clear! Heroes heal and march on.');
     return true;
   }
   if (heroes().every((h) => !h.alive)) {
@@ -155,6 +171,17 @@ function strike(attacker, defender, { counter = false } = {}) {
     if (attacker.cls === 'mage' || attacker.cls === 'shaman') sfx.fire();
     else if (attacker.range[1] > 1) sfx.bow();
     else sfx.sword();
+    if (!res.killed && (attacker.cls === 'mage' || attacker.cls === 'shaman')) {
+      applyStatus(defender, 'burn', 2);
+      floater(c.x, c.y - 66, '🔥 BURN', '#ff9f43', true);
+      log(`${defender.name} is burning (2 dmg/turn).`);
+    }
+    if (attacker.team === 'hero') {
+      if (chargeCombo(S, res.killed ? 'kill' : res.crit ? 'crit' : 'hit')) {
+        banner('✦ BANNER SURGE READY — press B!', 1800);
+        log('Banner Surge charged! Press B: heal + shield + refresh all abilities.');
+      }
+    }
     if (res.killed) {
       floater(c.x, c.y - 70, 'DEFEATED!', '#ff5964', true);
       burst(c.x, c.y - 10, '#ff5964', 30, 190);
@@ -172,7 +199,13 @@ function strike(attacker, defender, { counter = false } = {}) {
   gainXp(attacker, res.killed ? 40 : res.hit ? 20 : 8, events);
   gainXp(defender, 5, events);
   for (const ev of events) {
+    const promo = applyPromotion(ev.unit);
     const lc = tileCenter(ev.unit.x, ev.unit.y);
+    if (promo) {
+      floater(lc.x, lc.y - 100, `👑 ${promo.title}!`, '#ffd60a', true);
+      log(`${ev.unit.name} is promoted to ${promo.title}! +${promo.hp} HP, +${promo.atk} ATK.`);
+      chargeCombo(S, 'levelup');
+    }
     floater(lc.x, lc.y - 78, `★ LEVEL ${ev.unit.level}!`, '#ffd60a', true);
     burst(lc.x, lc.y - 16, '#ffd60a', 26, 160);
     sfx.levelup();
@@ -218,6 +251,10 @@ function castAbility(u, cx, cy) {
   u.cd = ability.cd; // ticks down at the start of each player phase
   if (u.cls === 'knight') {
     u.guardTurns = 2;
+    for (const ally of heroes()) {
+      if (ally.alive && ally !== u && manhattan(ally, u) === 1) applyStatus(ally, 'shield', 2);
+    }
+    chargeCombo(S, 'ability');
     const c = tileCenter(u.x, u.y);
     floater(c.x, c.y - 56, '🛡 SHIELD WALL +5 DEF', '#8ecbff', true);
     burst(c.x, c.y - 12, '#8ecbff', 20, 120);
@@ -231,6 +268,10 @@ function castAbility(u, cx, cy) {
     if (!target || target.team !== 'hero') { sfx.error(); return; }
     const healed = Math.min(14, target.maxHp - target.hp);
     target.hp += healed;
+    const cleansed = cleanseStatuses(target);
+    applyStatus(target, 'shield', 2);
+    chargeCombo(S, 'heal');
+    if (cleansed) log(`${target.name} is cleansed of burn/root and shielded. 🛡`);
     const c = tileCenter(target.x, target.y);
     floater(c.x, c.y - 52, `✚ +${healed} HP`, '#7bf1a8', true);
     burst(c.x, c.y - 14, '#7bf1a8', 20, 110);
@@ -250,6 +291,8 @@ function castAbility(u, cx, cy) {
     if (victim && victim.team === 'enemy') {
       hitAny = true;
       victim.hp -= dmg; victim.flash = 1; victim.shake = 1;
+      if (u.cls === 'mage') applyStatus(victim, 'burn', 2);
+      if (u.cls === 'archer') applyStatus(victim, 'root', 1);
       floater(c.x, c.y - 46, `−${dmg}`, '#ffd60a', true);
       if (victim.hp <= 0) {
         victim.hp = 0; victim.alive = false; S.kills++;
@@ -260,6 +303,7 @@ function castAbility(u, cx, cy) {
   }
   if (u.cls === 'mage') sfx.fire(); else if (u.cls === 'archer') sfx.bow(); else sfx.sword();
   log(`${u.name} uses ${ability.name}!${hitAny ? '' : ' It hits no one.'}`);
+  chargeCombo(S, 'ability');
   const events = []; gainXp(u, hitAny ? 30 : 8, events);
   for (const ev of events) log(`${ev.unit.name} reaches level ${ev.unit.level}!`);
   finishAction(u);
@@ -275,6 +319,47 @@ function abilityAimValid(u, x, y) {
 }
 
 // --- Phases ----------------------------------------------------------------
+function trySurge() {
+  if (S.phase !== 'player' || S.busy) return;
+  const healed = unleashSurge(S, S.units);
+  if (!healed) { sfx.error(); log(`Banner Surge is ${S.combo}/100 — land hits, crits and kills to charge it.`); return; }
+  banner('✦ BANNER SURGE!', 1800);
+  sfx.victory();
+  for (const { unit, amount } of healed) {
+    const c = tileCenter(unit.x, unit.y);
+    floater(c.x, c.y - 58, `✦ +${amount} HP 🛡`, '#ffd60a', true);
+    burst(c.x, c.y - 14, '#ffd60a', 24, 160);
+  }
+  log('Banner Surge! All heroes heal 6, gain Shield, cleanse status, abilities refreshed.');
+  refreshIntents();
+}
+
+function spawnReinforcements() {
+  const fresh = [];
+  for (const wave of reinforcementPlan(map(), S.turn)) {
+    for (const [cls, x, y] of wave.units) {
+      let spot = null;
+      for (let r = 0; r < 4 && !spot; r++) {
+        for (let dy = -r; dy <= r && !spot; dy++) for (let dx = -r; dx <= r; dx++) {
+          const nx = clamp(x + dx, 0, COLS - 1), ny = clamp(y + dy, 0, ROWS - 1);
+          if (!unitAt(S.units, nx, ny) && isFinite(terrainAt(map(), nx, ny).move)) { spot = { x: nx, y: ny }; break; }
+        }
+      }
+      if (!spot) continue;
+      const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora' };
+      const u = makeUnit(`r${S.mapIndex}-${S.turn}-${cls}-${spot.x}`, `${names[cls] || 'Raider'} ✦`, cls, 'enemy', spot.x, spot.y);
+      S.units.push(u); fresh.push(u);
+      const c = tileCenter(spot.x, spot.y);
+      burst(c.x, c.y - 12, '#ff7847', 26, 170);
+      floater(c.x, c.y - 56, '⚠ REINFORCEMENT', '#ff8a7a', true);
+    }
+    banner('⚠ REINFORCEMENTS ARRIVE!', 1700);
+    log(`Reinforcements arrive! ${enemies().filter((e) => e.alive).length} enemies now on the map.`);
+    sfx.turn();
+  }
+  applyDifficulty(fresh, S.difficulty);
+}
+
 function endPlayerPhase() {
   if (S.phase !== 'player' || S.busy) return;
   S.phase = 'enemy'; S.selectedId = null; S.mode = 'select';
@@ -315,7 +400,17 @@ async function runEnemyPhase() {
 
 function startPlayerPhase() {
   S.turn++;
+  S.totalTurns++;
   S.phase = 'player';
+  for (const ev of tickStatuses(S.units)) {
+    const c = tileCenter(ev.unit.x, ev.unit.y);
+    floater(c.x, c.y - 52, `🔥 −${ev.damage}`, '#ff9f43', true);
+    log(`${ev.unit.name} burns for ${ev.damage}${ev.killed ? ' and falls!' : ` (${ev.unit.hp}/${ev.unit.maxHp} HP)`}.`);
+    if (ev.killed && ev.unit.team === 'enemy') S.kills++;
+    if (ev.killed && ev.unit.team === 'hero') S.heroesLost++;
+  }
+  if (checkEnd()) return;
+  spawnReinforcements();
   for (const u of S.units) {
     if (!u.alive) continue;
     u.acted = false; u.moved = false;
@@ -333,6 +428,7 @@ function startPlayerPhase() {
   banner(`✦ PLAYER PHASE · TURN ${S.turn}`, 1300);
   sfx.turn();
   log(`— Turn ${S.turn}: your move. ${enemies().filter((e) => e.alive).length} enemies remain. —`);
+  refreshIntents();
   const first = heroes().find((h) => h.alive);
   if (first) S.cursor = { x: first.x, y: first.y };
 }
@@ -430,6 +526,12 @@ window.addEventListener('keydown', (e) => {
   } else if (k === 'e') endPlayerPhase();
   else if (k === 'w') { const u = selected(); if (u && S.phase === 'player' && !S.busy) { log(`${u.name} waits.`); finishAction(u); } }
   else if (k === 'q') tryAbility();
+  else if (k === 'b') trySurge();
+  else if (k === 'g') {
+    S.difficulty = (S.difficulty + 1) % DIFFICULTIES.length;
+    log(`Difficulty: ${DIFFICULTIES[S.difficulty].name} — ${DIFFICULTIES[S.difficulty].blurb} Applies from the next map/restart [R].`);
+    banner(`DIFFICULTY: ${DIFFICULTIES[S.difficulty].name.toUpperCase()}`, 1400);
+  }
   else if (k === 'm') { log(toggleMute() ? 'Sound off.' : 'Sound on.'); }
   else if (k === 'h') S.help = !S.help;
   else if (k === 'r') { loadMap(S.mapIndex); log('Map restarted.'); }
@@ -539,6 +641,15 @@ function drawBoard(t) {
     roundRect(ctx, OX + cur.x * TILE + 2, OY + cur.y * TILE + 2, TILE - 4, TILE - 4, 8); ctx.stroke();
   }
 
+  // enemy-intent telegraphs: who each raider plans to strike next phase
+  if (S.phase === 'player') {
+    for (const intent of S.intents.slice(0, 4)) {
+      if (!intent.target || !intent.enemy.alive || !intent.target.alive) continue;
+      drawIntentArrow(ctx, tileCenter(intent.enemy.x, intent.enemy.y),
+        tileCenter(intent.target.x, intent.target.y), t, intent.lethal);
+    }
+  }
+
   // units, back row first
   const sorted = [...S.units].filter((x) => x.alive).sort((a, b) => a.py - b.py);
   for (const unit of sorted) {
@@ -546,6 +657,8 @@ function drawBoard(t) {
     const cy = OY + unit.py * TILE + TILE / 2;
     drawUnit(ctx, unit, cx, cy, TILE, t, { selected: unit.id === S.selectedId, dimActed: true });
     if (unit.guardTurns > 0) text('🛡', cx + 24, cy - 30, 17, '#fff', 'center');
+    if (unit.status && unit.status.burn > 0) text('🔥', cx + 24, cy - 48, 16, '#fff', 'center');
+    if (unit.status && unit.status.root > 0) text('🌿', cx - 24, cy - 48, 16, '#fff', 'center');
     if (unit.team === 'hero' && unit.cd === 0 && !unit.acted && S.phase === 'player') {
       text('✦', cx - 24, cy - 30, 15, '#ffd60a', 'center', '800');
     }
@@ -646,7 +759,25 @@ function drawPanel(t) {
   y += 16;
   ctx.strokeStyle = 'rgba(140,190,240,.3)';
   ctx.beginPath(); ctx.moveTo(px, y); ctx.lineTo(px + pw, y); ctx.stroke();
-  y += 14;
+  y += 13;
+  text(`✦ SURGE ${S.combo}/100`, px, y + 8, 13, S.combo >= 100 ? '#ffd60a' : '#8fb6dd', 'left', '800');
+  ctx.fillStyle = 'rgba(10,20,30,.8)';
+  roundRect(ctx, px + 118, y, 140, 15, 7); ctx.fill();
+  if (S.combo > 0) {
+    ctx.fillStyle = S.combo >= 100 ? '#ffd60a' : '#ff9f43';
+    roundRect(ctx, px + 118, y, 140 * S.combo / 100, 15, 7); ctx.fill();
+  }
+  text(DIFFICULTIES[S.difficulty].name, px + 264, y + 8, 12, '#bcd6f5', 'left', '800');
+  addButton(px + pw - 92, y - 4, 92, 24, S.combo >= 100 ? '✦ SURGE [B]' : 'Surge [B]',
+    trySurge, { disabled: S.combo < 100 || S.phase !== 'player' || S.busy, primary: S.combo >= 100, size: 12 });
+  y += 25;
+  const prog = objectiveProgress(map(), S.units, S.turn);
+  text(`⚠ Intent: ${intentSummary(S.intents, 1)}`, px, y, 12, '#ffb3a7', 'left', '700');
+  y += 16;
+  if (prog.reinforcementTurn) {
+    text(`⚠ Reinforcements on turn ${prog.reinforcementTurn} — finish fast or hold the fort.`, px, y, 12, '#ffd9a8', 'left', '700');
+    y += 16;
+  }
 
   const hoverUnit = S.hover ? unitAt(S.units, S.hover.x, S.hover.y) : null;
   const focus = hoverUnit || selected() || S.units.find((u) => u.id === S.inspectId && u.alive) || heroes().find((h) => h.alive);
@@ -726,7 +857,7 @@ function drawPanel(t) {
   // Battle log
   text('» BATTLE LOG', px, y, 12.5, '#8fb6dd', 'left', '800');
   y += 17;
-  const lines = S.log.slice(-4);
+  const lines = S.log.slice(-3);
   for (const line of lines) {
     if (y > OY + ROWS * TILE - 24) break;
     y = wrap(line, px, y, pw, 13, '#d7e7f8', 17, '500');
@@ -745,7 +876,7 @@ function drawUnitCard(u, px, y, pw, t) {
   drawUnit(ctx, { ...u, acted: false, shake: 0, flash: 0 }, px + 53, y + 64, 76, t, { hpBar: false, still: true });
   const tx = px + 108;
   text(`${c.icon} ${u.name}`, tx, y + 20, 19, '#ffffff', 'left', '800');
-  text(`${c.title} · Lv ${u.level}${u.team === 'hero' ? ` · XP ${u.xp}/100` : ''}`, tx, y + 42, 13.5, '#bcd6f5', 'left', '600');
+  text(`${u.promoted ? '👑 ' + u.promotionTitle : c.title} · Lv ${u.level}${u.team === 'hero' ? ` · XP ${u.xp}/100` : ''}${statusLabel(u) ? ' · ' + statusLabel(u) : ''}`, tx, y + 42, 13, '#bcd6f5', 'left', '600');
   // HP bar
   const hpW = pw - 128;
   ctx.fillStyle = 'rgba(10,20,30,.8)';
@@ -774,7 +905,7 @@ function drawBottomBar() {
         ? `${selected().name} selected: blue = move (number = cost), red = attack range, white dots = path. Hover an enemy for the forecast, then click to strike.`
         : 'Click a hero (or press 1–5 / Tab). Blue tiles = movement, red zone = attack range. Forest & hills protect you — check the forecast before striking!';
   wrap(hint, 24, H - 40, 900, 14.5, '#e6f2ff', 19, '600');
-  text(`Map ${S.mapIndex + 1}/3 · Kills ${S.kills}`, W - 24, H - 28, 14, '#8fb6dd', 'right', '700');
+  text(`Map ${S.mapIndex + 1}/${MAPS.length} · Kills ${S.kills} · Surge ${S.combo}/100`, W - 24, H - 28, 14, '#8fb6dd', 'right', '700');
 }
 
 function drawBanner(now) {
@@ -794,25 +925,27 @@ function drawOverlay(t) {
     ctx.fillStyle = 'rgba(10,20,32,.88)';
     ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = '#1b3049';
-    roundRect(ctx, 240, 66, 800, 588, 18); ctx.fill();
+    roundRect(ctx, 240, 44, 800, 632, 18); ctx.fill();
     ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2.4; ctx.stroke();
-    text('✦ HOW TO PLAY — LENTERA BANNER', W / 2, 108, 27, '#ffd166', 'center', '800');
+    text('✦ HOW TO PLAY — LENTERA BANNER', W / 2, 80, 27, '#ffd166', 'center', '800');
     const lines = [
-      ['Goal', 'Win all 3 maps. Map 3 ends when the Ash Warden falls — the map always ends.'],
+      ['Goal', 'Win all 4 maps: bridge, ambush, Ember Gate, Lanternfall Keep. Boss maps end when the boss falls.'],
       ['Your turn', 'Each hero acts once: move (blue tiles), then attack (red reticle), use an ability ✦, or Wait. End Turn [E] when done.'],
       ['Forecast', 'Hover an enemy before striking: damage, hit %, crit %, and whether they counter. No surprises.'],
       ['Terrain', 'Pinewood +1 DEF & −20% to be hit · Ember Hill +2 DEF & +1 range · Lantern Fort +3 DEF & heals · River blocks, bridge crosses.'],
       ['Abilities', 'Bram Shield Wall guards allies · Sinta Sky Volley 3×3 · Laras Ember Nova cross · Tio Mend heals 14 · Dimas Piercing Charge hits a line.'],
       ['Combos', 'Shield Wall + forest makes Bram nearly untouchable. Nova/Volley soften groups, Lancer finishes, Cleric keeps everyone standing.'],
-      ['Enemy AI', 'Raiders focus your wounded and fragile heroes, prefer cover, and avoid bad counters. Bait them onto open ground.'],
-      ['Keys', 'Arrows + Enter · 1–5 select hero · Tab next · Q ability · W wait · E end turn · Esc undo/cancel · H help · M mute · R restart.'],
+      ['Flank & status', 'An ally beside your target = flanking (+2 dmg, +10% hit). Hills give high ground. Fire burns, Sky Volley roots, Mend cleanses + shields.'],
+      ['Intent & surge', 'Red arrows telegraph exactly who each raider will strike — move them out of reach! Hits charge Banner Surge [B]: heal, shield, refresh abilities. Reinforcements are announced by turn.'],
+      ['Enemy AI', 'Raiders focus your wounded and fragile heroes, take flanks, spread burn, prefer cover, and avoid shielded heroes and bad counters.'],
+      ['Keys', 'Arrows + Enter · 1–5 select · Tab next · Q ability · B surge · G difficulty · W wait · E end turn · Esc undo · H help · M mute · R restart. Heroes promote at level 3.'],
     ];
-    let y = 150;
+    let y = 116;
     for (const [head, body] of lines) {
       text(head, 292, y, 16, '#ffd166', 'left', '800');
-      y = wrap(body, 430, y, 560, 15, '#e6f2ff', 20, '500') + 9;
+      y = wrap(body, 430, y, 560, 14.5, '#e6f2ff', 19, '500') + 7;
     }
-    addButton(W / 2 - 110, 592, 220, 44, '▶ Back to battle [H]', () => { S.help = false; }, { primary: true });
+    addButton(W / 2 - 110, 618, 220, 42, '▶ Back to battle [H]', () => { S.help = false; }, { primary: true });
     S.buttons[S.buttons.length - 1].overlay = true;
     return;
   }
@@ -836,7 +969,8 @@ function drawOverlay(t) {
       const stars = S.phase === 'victory' ? (alive >= 5 ? 3 : alive >= 3 ? 2 : 1) : 0;
       text(S.phase === 'victory' ? '🏆 THE BANNER FLIES AGAIN!' : '✦ MAP CLEAR!', cx, 222, 34, '#ffd166', 'center', '800');
       if (stars) text('★'.repeat(stars) + '☆'.repeat(3 - stars), cx, 268, 40, '#ffd60a', 'center', '800');
-      text(`Turns: ${S.turn}    Heroes standing: ${alive}/5    Enemies defeated: ${S.kills}`,
+      const rating = battleRating({ heroesAlive: alive, turns: S.totalTurns, kills: S.kills, difficultyIndex: S.difficulty });
+      text(`Turns: ${S.totalTurns}  Heroes: ${alive}/5  Defeated: ${S.kills}  Rating: ${rating.title} (${rating.score})`,
         cx, stars ? 312 : 282, 17, '#e6f2ff', 'center', '700');
       const roster = heroes().map((h) => `${h.name} Lv${h.level}`).join(' · ');
       text(roster, cx, (stars ? 312 : 282) + 34, 15, '#bcd6f5', 'center', '600');
@@ -845,7 +979,7 @@ function drawOverlay(t) {
         addButton(cx - 150, 424, 300, 52, `▶ ${MAPS[S.mapIndex + 1].name.split('·')[1].trim()} →`,
           () => loadMap(S.mapIndex + 1, heroes()), { primary: true, size: 17 });
       } else {
-        wrap('The Ash Warden is defeated, the river road is safe, and every lantern along the bridge '
+        wrap('The Ash Keeper is defeated, the river road is safe, and every lantern along the bridge '
           + 'burns bright again. Thank you for playing Lentera Banner!', cx - 270, 372, 540, 16, '#e6f2ff', 23);
         addButton(cx - 140, 458, 280, 52, '↻ Play campaign again',
           () => { S.kills = 0; S.heroesLost = 0; loadMap(0); }, { primary: true, size: 17 });
@@ -870,14 +1004,18 @@ function stageShot(name) {
     place('e0-0', 7, 4, 24); place('e0-1', 8, 3); place('e0-2', 9, 5);
     place('e0-3', 8, 6, 18); place('e0-4', 8, 2); place('e0-5', 10, 4);
     S.units.find((u) => u.id === 'bram').guardTurns = 1;
+    const bramC = S.units.find((u) => u.id === 'bram');
+    bramC.level = 3; applyPromotion(bramC); applyStatus(bramC, 'shield', 2);
+    applyStatus(S.units.find((u) => u.id === 'e0-0'), 'burn', 2);
+    S.combo = 72;
     const sinta = S.units.find((u) => u.id === 'sinta');
     sinta.level = 2;
     selectUnit(sinta);
     S.hover = { x: 8, y: 2 }; S.cursor = S.hover; // forecast vs cutthroat in range
     S.banner = ''; S.log = [
-      'Bram holds the bridge in Shield Wall. 🛡',
-      'Sinta forecast vs Vex: 88% to hit, no counter — safe shot.',
-      'Laras is ready — Ember Nova will catch three raiders.',
+      '👑 Bram promoted to Banner Paladin — Shield Wall guards the bridge.',
+      '⚠ Intent arrows show who raiders strike next — reposition!',
+      'Surge 72/100: one crit charges Banner Surge [B].',
     ];
   } else if (name === 'ability') {
     loadMap(1);
@@ -887,47 +1025,53 @@ function stageShot(name) {
     place('e1-4', 5, 2, 26); place('e1-5', 6, 2); place('e1-6', 4, 3, 22);
     place('e1-7', 7, 3); place('e1-2', 3, 4); place('e1-3', 8, 4);
     const laras = S.units.find((u) => u.id === 'laras');
-    laras.level = 3;
+    laras.level = 3; applyPromotion(laras);
+    applyStatus(S.units.find((u) => u.id === 'e1-4'), 'burn', 2);
+    applyStatus(S.units.find((u) => u.id === 'e1-6'), 'root', 1);
+    S.combo = 100;
     selectUnit(laras);
     S.mode = 'ability';
     S.hover = { x: 5, y: 2 }; S.cursor = S.hover;
     S.banner = '';
     S.log = [
-      'Ambush! Bowmen hide in the pines (+1 DEF, −20% hit).',
-      'Laras aims Ember Nova — the cross catches three raiders.',
-      'Magic halves forest cover. Fire is the answer. ✦',
+      '👑 Ember Archmage Laras aims Ember Nova — cross catches three.',
+      '🔥 Ghor burns, 🌿 rooted raider cannot flee the blast.',
+      '✦ Banner Surge READY [B] — reinforcements arrive turn 3!',
     ];
   } else if (name === 'boss') {
-    loadMap(2);
-    S.turn = 6; S.phase = 'enemy';
-    place('bram', 5, 3, 19); place('sinta', 3, 2); place('laras', 3, 5, 12);
-    place('tio', 4, 6); place('dimas', 5, 5, 16);
+    loadMap(3);
+    S.turn = 5; S.phase = 'player'; S.combo = 100;
+    place('bram', 5, 2, 24); place('sinta', 3, 2); place('laras', 3, 5, 14);
+    place('tio', 4, 6); place('dimas', 5, 5, 18);
     const bram = S.units.find((u) => u.id === 'bram');
-    bram.guardTurns = 1; bram.level = 4;
-    place('e2-0', 6, 3, 31); place('e2-1', 6, 4, 14); place('e2-3', 8, 2);
-    place('e2-4', 8, 6); place('e2-6', 7, 4, 9);
-    S.units.find((u) => u.id === 'e2-2').alive = false;
-    S.units.find((u) => u.id === 'e2-5').alive = false;
-    S.inspectId = 'e2-0';
-    S.hover = { x: 6, y: 3 }; S.cursor = S.hover;
-    S.banner = '⚔ ENEMY PHASE — THE WARDEN ADVANCES';
-    S.bannerUntil = performance.now() + 60000;
+    bram.guardTurns = 1; bram.level = 4; applyPromotion(bram); applyStatus(bram, 'shield', 2);
+    heroes().forEach((h) => { if (h.level < 3) h.level = 3; applyPromotion(h); });
+    place('e3-0', 6, 2, 41); place('e3-1', 6, 4, 16); place('e3-3', 8, 2);
+    place('e3-4', 8, 5); place('e3-5', 7, 5, 11);
+    applyStatus(S.units.find((u) => u.id === 'e3-0'), 'burn', 2);
+    S.units.find((u) => u.id === 'e3-2').alive = false;
+    S.units.find((u) => u.id === 'e3-6').alive = false;
+    S.units.find((u) => u.id === 'e3-7').alive = false;
+    selectUnit(bram);
+    S.hover = { x: 6, y: 2 }; S.cursor = S.hover;
+    S.banner = '';
     S.log = [
-      'The Warden leaves his fort (+3 DEF, heals) to crush Bram.',
-      'Shield Wall is up: Bram takes almost nothing. 🛡',
-      'Next turn: Nova + Volley + Charge — finish him together!',
+      'Map 4: the Ash Keeper hoards every stolen lantern. 🔥 He burns!',
+      '⚠ Intent: Keeper targets Bram — Shield Wall + shield bubble up.',
+      '✦ Surge READY [B]. Flank him: +2 dmg, +10% hit. Finish together!',
     ];
   } else if (name === 'victory') {
-    loadMap(2);
-    S.turn = 8; S.kills = 21;
+    loadMap(3);
+    S.turn = 7; S.totalTurns = 24; S.kills = 31; S.combo = 64;
     place('bram', 5, 3, 17); place('sinta', 4, 2); place('laras', 4, 5, 11);
     place('tio', 5, 6); place('dimas', 6, 4, 14);
     for (const e of enemies()) e.alive = false;
-    heroes().forEach((h, i) => { h.level = 3 + (i % 3); });
+    heroes().forEach((h, i) => { h.level = 3 + (i % 3); applyPromotion(h); });
     S.phase = 'victory';
     S.banner = '';
-    S.log = ['The Ash Warden falls. Campaign complete! ✦'];
+    S.log = ['The Ash Keeper falls. All 4 maps clear — campaign complete! ✦'];
   }
+  refreshIntents();
   window.__shotReady = true;
 }
 
