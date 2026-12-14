@@ -1,5 +1,5 @@
-// Lentera Banner — data: terrain, unit classes, and the four campaign maps
-// (bridge, ambush, Ember Gate, Lanternfall Keep), each with timed
+// Lentera Banner — data: terrain, unit classes, and the five campaign maps
+// (bridge, ambush, Ember Gate, Lanternfall Keep, First Lantern), each with timed
 // reinforcements the player is warned about before they arrive.
 // Every name, class and map here is invented for this game.
 
@@ -18,6 +18,7 @@ export const TERRAIN = {
   'b': { name: 'Stone Bridge', move: 1, def: 0, avoid: 0, rangeBonus: 0, blurb: 'The only way across.' },
   'F': { name: 'Lantern Fort', move: 1, def: 3, avoid: 15, rangeBonus: 0, heal: 4, blurb: '+3 DEF, heals 4 HP each turn.' },
   's': { name: 'Ash Sand', move: 2, def: 0, avoid: 5, rangeBonus: 0, blurb: 'Slow going, slight cover.' },
+  'x': { name: 'Ember Vent', move: 2, def: 0, avoid: 0, rangeBonus: 0, hazard: 3, blurb: '⚠ Erupts for 3 damage at turn start. Cross fast, never camp.' },
 };
 
 // Unit classes. range is [min, max] Manhattan distance.
@@ -87,7 +88,19 @@ export const CLASSES = {
     title: 'The Ash Keeper', icon: '♜', hp: 58, atk: 15, def: 8, spd: 7, skl: 10, move: 5, range: [1, 2],
     color: '#241f2e', accent: '#ffb703',
     ability: { name: 'Lanternfall', cd: 3, desc: 'Calls burning ash down on the whole keep yard.' },
-    blurb: 'Final boss of Lanternfall Keep. Burns heroes, summons raiders.',
+    blurb: 'Boss of Lanternfall Keep. Burns heroes, summons raiders.',
+  },
+  sovereign: {
+    title: 'The Cinder Sovereign', icon: '♛', hp: 72, atk: 16, def: 9, spd: 8, skl: 11, move: 5, range: [1, 2],
+    color: '#160f24', accent: '#ffd60a',
+    ability: { name: 'First Lantern Eclipse', cd: 3, desc: 'Darkens every lantern on the field at once.' },
+    blurb: 'True final boss. She stole the First Lantern itself — take it back.',
+  },
+  pyre: {
+    title: 'Pyre Acolyte', icon: '♨', hp: 21, atk: 11, def: 3, spd: 7, skl: 9, move: 5, range: [1, 2],
+    color: '#a8321f', accent: '#ffc46b',
+    ability: { name: 'Vent Prayer', cd: 3, desc: 'Channels ember vents into burning magic.' },
+    blurb: 'Fights from the vents. Kill before the weather turns to Ember Rain.',
   },
 };
 
@@ -99,11 +112,12 @@ export const HEROES = [
   { id: 'dimas', name: 'Dimas', cls: 'lancer' },
 ];
 
-// Three hand-built maps. Terrain rows are 12 wide, 9 tall.
+// Five hand-built maps. Terrain rows are 12 wide, 9 tall. weatherStart
+// seeds the two-turn weather cycle (see systems.js WEATHERS).
 // heroes/enemies: [classOrHeroIndex, x, y] spawn points.
 export const MAPS = [
   {
-    name: 'Map 1 · Bridge of Lanterns',
+    name: 'Map 1 · Bridge of Lanterns', weatherStart: 0,
     objective: 'Defeat every Ash raider',
     intro: 'Raiders hold the far bank. Take the bridge — forest and hill are your friends.',
     terrain: [
@@ -124,7 +138,7 @@ export const MAPS = [
     ],
   },
   {
-    name: 'Map 2 · Pinewood Ambush',
+    name: 'Map 2 · Pinewood Ambush', weatherStart: 1,
     objective: 'Defeat every ambusher',
     intro: 'The pines hide bowmen. Forest gives +1 DEF and −20% to be hit — use it, or burn it with Laras.',
     terrain: [
@@ -148,7 +162,7 @@ export const MAPS = [
     ],
   },
   {
-    name: 'Map 3 · The Ember Gate',
+    name: 'Map 3 · The Ember Gate', weatherStart: 2,
     objective: 'Defeat the Ash Warden',
     intro: 'The Warden waits in his fort (+3 DEF, heals). Lure him out, combo abilities, finish him together.',
     terrain: [
@@ -172,7 +186,7 @@ export const MAPS = [
     ],
   },
   {
-    name: 'Map 4 · Lanternfall Keep',
+    name: 'Map 4 · Lanternfall Keep', weatherStart: 3,
     objective: 'Defeat the Ash Keeper',
     intro: 'The Keeper hoards every stolen lantern in his keep. Watch the intent arrows, flank him, and spend your Banner Surge when the yard fills.',
     terrain: [
@@ -194,6 +208,32 @@ export const MAPS = [
     reinforcements: [
       { turn: 3, units: [['cutthroat', 11, 8], ['brute', 11, 2]], warn: 'Keep bells — reinforcements arrive turn 3!' },
       { turn: 5, units: [['shaman', 0, 0], ['ashbow', 11, 0]], warn: 'Ash on the wind — more raiders turn 5!' },
+    ],
+  },
+
+  {
+    name: 'Map 5 · Dawn of the First Lantern', weatherStart: 2,
+    objective: 'Defeat the Cinder Sovereign',
+    intro: 'Beyond the keep, the First Lantern burns in a vent-field shrine. Weather turns every two turns — press T to see every threatened tile, keep allies bonded, and never end a turn on an Ember Vent.',
+    terrain: [
+      '..f..FF..x.f',
+      '.h...xx..h..',
+      '....f..f..x.',
+      '..s...bb..s.',
+      '.rr..wbbw.F.',
+      '....h.ww..f.',
+      '.f.x..ww.x..',
+      '..h...bb..h.',
+      '....f.bb..x.',
+    ],
+    heroes: [[0, 1, 4], [1, 0, 3], [2, 0, 5], [3, 1, 6], [4, 1, 2]],
+    enemies: [
+      ['sovereign', 9, 4], ['pyre', 8, 2], ['pyre', 8, 6], ['brute', 7, 4],
+      ['ashbow', 10, 1], ['shaman', 10, 7], ['cutthroat', 7, 7], ['cutthroat', 6, 1],
+    ],
+    reinforcements: [
+      { turn: 3, units: [['pyre', 11, 8], ['cutthroat', 11, 0]], warn: 'Vent bells — acolytes arrive turn 3!' },
+      { turn: 6, units: [['brute', 11, 4], ['ashbow', 0, 0]], warn: 'Last ash drums — reinforcements turn 6!' },
     ],
   },
 ];
