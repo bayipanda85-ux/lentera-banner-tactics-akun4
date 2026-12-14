@@ -109,6 +109,12 @@ export function drawTerrain(ctx, code, px, py, size, x, y, t) {
       ctx.fill();
     }
   }
+  const shade = ctx.createLinearGradient(px, py, px, py + size);
+  shade.addColorStop(0, 'rgba(255,255,230,.14)');
+  shade.addColorStop(0.55, 'rgba(255,255,255,0)');
+  shade.addColorStop(1, 'rgba(20,50,25,.16)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(px, py, size, size);
   ctx.strokeStyle = 'rgba(30,70,35,.28)';
   ctx.lineWidth = 1;
   ctx.strokeRect(px + 0.5, py + 0.5, size - 1, size - 1);
@@ -148,7 +154,7 @@ export function drawLantern(ctx, cx, topY, t) {
 // acted (greyed), boss scale, facing. Distinct silhouette per class.
 export function drawUnit(ctx, unit, cx, cy, s, t, opts = {}) {
   const c = CLASSES[unit.cls];
-  const boss = unit.cls === 'warden';
+  const boss = unit.cls === 'warden' || unit.cls === 'keeper';
   const scale = (boss ? 1.28 : 1) * (opts.scale || 1);
   const bob = unit.alive && !opts.still ? Math.sin(t * 3 + unit.x * 1.7 + unit.y) * 1.6 : 0;
   const shakeX = unit.shake > 0 ? Math.sin(t * 55) * 3 * unit.shake : 0;
@@ -214,6 +220,31 @@ export function drawUnit(ctx, unit, cx, cy, s, t, opts = {}) {
   }
 
   drawClassGear(ctx, unit.cls, u, body, accent, headY, t);
+  if (unit.promoted) { // level-3 promotion crown, visible at a glance
+    ctx.fillStyle = '#ffd60a';
+    const cy2 = headY - 17 * u;
+    ctx.beginPath();
+    ctx.moveTo(-9 * u, cy2 + 5 * u); ctx.lineTo(-9 * u, cy2 - 3 * u); ctx.lineTo(-4 * u, cy2 + 1 * u);
+    ctx.lineTo(0, cy2 - 6 * u); ctx.lineTo(4 * u, cy2 + 1 * u); ctx.lineTo(9 * u, cy2 - 3 * u);
+    ctx.lineTo(9 * u, cy2 + 5 * u); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#c77d0a'; ctx.lineWidth = 1.4 * u; ctx.stroke();
+  }
+  if (unit.status && unit.status.shield > 0) { // shield bubble
+    ctx.strokeStyle = 'rgba(120,200,255,.85)'; ctx.lineWidth = 2.4 * u;
+    ctx.setLineDash([6 * u, 4 * u]); ctx.lineDashOffset = -t * 18;
+    ctx.beginPath(); ctx.arc(0, -6 * u, 27 * u, 0, 7); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (unit.status && unit.status.burn > 0) { // licking flames
+    for (let i = 0; i < 3; i++) {
+      const fx = (-12 + i * 12) * u, fh = (10 + Math.sin(t * 9 + i * 2.1) * 4) * u;
+      ctx.fillStyle = i % 2 ? '#ff7847' : '#ffb703';
+      ctx.beginPath();
+      ctx.moveTo(fx - 5 * u, 20 * u);
+      ctx.quadraticCurveTo(fx, 20 * u - fh, fx + 5 * u, 20 * u);
+      ctx.closePath(); ctx.fill();
+    }
+  }
 
   if (unit.flash > 0) {
     ctx.globalAlpha = Math.min(0.75, unit.flash);
@@ -408,7 +439,7 @@ function drawClassGear(ctx, cls, u, body, accent, headY, t) {
     ctx.beginPath(); ctx.moveTo(17 * u, 20 * u); ctx.lineTo(16 * u, -24 * u); ctx.stroke();
     ctx.fillStyle = '#b388ff';
     ctx.beginPath(); ctx.arc(16 * u, -28 * u, 5.6 * u, 0, 7); ctx.fill();
-  } else if (cls === 'warden') {
+  } else if (cls === 'warden' || cls === 'keeper') {
     // iron crown + greatsword + ember cape
     ctx.fillStyle = '#8e2f22';
     ctx.beginPath();
@@ -439,6 +470,30 @@ function drawSword(ctx, x, y, u, tilt) {
   ctx.beginPath();
   ctx.moveTo(-3 * u, 0); ctx.lineTo(0, -24 * u); ctx.lineTo(3 * u, 0);
   ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+// Dashed red intent arrow: this raider plans to strike that hero next phase.
+export function drawIntentArrow(ctx, from, to, t, lethal = false) {
+  ctx.save();
+  ctx.strokeStyle = lethal ? 'rgba(255,40,40,.95)' : 'rgba(255,90,70,.72)';
+  ctx.lineWidth = lethal ? 4 : 3;
+  ctx.setLineDash([8, 7]);
+  ctx.lineDashOffset = -t * 42;
+  ctx.beginPath();
+  ctx.moveTo(from.x, from.y - 34);
+  ctx.quadraticCurveTo((from.x + to.x) / 2, Math.min(from.y, to.y) - 74, to.x, to.y - 40);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = lethal ? '#ff2828' : '#ff5a46';
+  ctx.beginPath();
+  ctx.moveTo(to.x, to.y - 30);
+  ctx.lineTo(to.x - 8, to.y - 46);
+  ctx.lineTo(to.x + 8, to.y - 46);
+  ctx.closePath(); ctx.fill();
+  ctx.font = '800 15px system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(lethal ? '☠' : '⚠', (from.x + to.x) / 2, Math.min(from.y, to.y) - 66);
   ctx.restore();
 }
 
