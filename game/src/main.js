@@ -1,21 +1,24 @@
 // Lentera Banner — Emberfall Tactics.
-// A complete turn-based tactics game: 5 heroes, 4 hand-built maps, terrain
-// that changes the plan, damage forecasts before you commit, flanking and
-// high ground, burn/root/shield status effects, telegraphed enemy intent,
-// timed reinforcements, a Banner Surge combo meter, level-3 promotions,
-// three difficulties, and two bosses. Mouse + keyboard, no network, no assets.
+// A complete turn-based tactics game: 5 heroes, 5 hand-built maps, terrain
+// that changes the plan, damage forecasts before you commit, flanking, bonds
+// and high ground, a two-turn weather cycle, an enemy-threat overlay [T],
+// burn/root/shield status effects, telegraphed enemy intent, timed
+// reinforcements, ember-vent hazards, a Banner Surge combo meter, level-3
+// promotions, three difficulties, save/load, and three bosses.
+// Mouse + keyboard, no network, no assets.
 
 import { COLS, ROWS, TERRAIN, CLASSES, HEROES, MAPS } from './data.js';
 import {
   key, inBoard, manhattan, makeUnit, terrainAt, unitAt, rangeOf, inRange,
   reachableTiles, pathTo, attackZones, forecast, resolveStrike, gainXp,
-  planEnemyMove, abilityShape, abilityRange, clamp,
+  planEnemyMove, abilityShape, abilityRange, clamp, enemyThreatTiles,
 } from './engine.js';
 import { drawTerrain, drawUnit, drawLantern, drawIntentArrow, roundRect } from './art.js';
 import {
   DIFFICULTIES, applyDifficulty, applyPromotion, applyStatus, cleanseStatuses,
   statusLabel, tickStatuses, enemyIntents, intentSummary, reinforcementPlan,
   chargeCombo, unleashSurge, objectiveProgress, battleRating,
+  weatherFor, nextWeatherIn,
 } from './systems.js';
 import { sfx, startMusic, toggleMute, isMuted } from './audio.js';
 
@@ -47,6 +50,7 @@ const S = {
   kills: 0, heroesLost: 0, startedAt: performance.now(),
   combo: 0, difficulty: 1, intents: [], totalTurns: 0,
   buttons: [], // {x,y,w,h,label,action,disabled,primary}
+  weather: null, showThreat: false,
 };
 const map = () => MAPS[S.mapIndex];
 const selected = () => S.units.find((u) => u.id === S.selectedId && u.alive) || null;
@@ -79,6 +83,7 @@ function loadMap(index, keepHeroes = null) {
   S.reach = null; S.zones = null; S.preMove = null; S.busy = false;
   S.floaters = []; S.particles = [];
   const m = map();
+  S.weather = weatherFor(m, S.turn);
   S.units = [];
   for (const [heroIdx, x, y] of m.heroes) {
     const h = HEROES[heroIdx];
@@ -94,7 +99,7 @@ function loadMap(index, keepHeroes = null) {
   }
   const nameCount = {};
   m.enemies.forEach(([cls, x, y], i) => {
-    const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora', warden: 'Ash Warden', keeper: 'Ash Keeper' };
+    const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora', warden: 'Ash Warden', keeper: 'Ash Keeper', sovereign: 'Cinder Sovereign', pyre: 'Pyre Acolyte' };
     nameCount[cls] = (nameCount[cls] || 0) + 1;
     const suffix = nameCount[cls] > 1 ? ' ' + ['II', 'III', 'IV'][nameCount[cls] - 2] : '';
     S.units.push(makeUnit(`e${index}-${i}`, (names[cls] || 'Raider') + suffix, cls, 'enemy', x, y));
@@ -117,7 +122,7 @@ function refreshZones() {
 }
 
 function refreshIntents() {
-  S.intents = S.phase === 'player' ? enemyIntents(map(), S.units) : [];
+  S.intents = S.phase === 'player' ? enemyIntents(map(), S.units, S.weather) : [];
 }
 
 function selectUnit(u) {
@@ -140,14 +145,14 @@ function finishAction(u) {
 
 function checkEnd() {
   if (S.phase === 'victory' || S.phase === 'defeat') return true;
-  const boss = enemies().find((e) => e.cls === 'warden' || e.cls === 'keeper');
+  const boss = enemies().find((e) => ['warden', 'keeper', 'sovereign'].includes(e.cls));
   const won = boss ? !boss.alive : enemies().every((e) => !e.alive);
   if (won) {
     S.phase = S.mapIndex >= MAPS.length - 1 ? 'victory' : 'mapclear';
     banner(S.phase === 'victory' ? '✦ THE BANNER FLIES AGAIN!' : '✦ MAP CLEAR!', 3200);
     sfx.victory();
     for (const h of heroes()) if (h.alive) burst(...Object.values(tileCenter(h.x, h.y)), '#ffd60a', 22, 170);
-    log(S.phase === 'victory' ? 'The Ash Keeper falls. Every lantern burns again — campaign complete!' : 'Map clear! Heroes heal and march on.');
+    log(S.phase === 'victory' ? 'The Cinder Sovereign falls and the First Lantern is relit — campaign complete!' : 'Map clear! Heroes heal and march on.');
     return true;
   }
   if (heroes().every((h) => !h.alive)) {
@@ -161,7 +166,7 @@ function checkEnd() {
 }
 
 function strike(attacker, defender, { counter = false } = {}) {
-  const res = resolveStrike(map(), S.units, attacker, defender, rng);
+  const res = resolveStrike(map(), S.units, attacker, defender, rng, S.weather);
   const c = tileCenter(defender.x, defender.y);
   const a = tileCenter(attacker.x, attacker.y);
   burst(c.x, c.y - 14, res.hit ? (res.crit ? '#ffd60a' : '#ff7847') : '#cfe8ff', res.hit ? 18 : 8);
@@ -171,7 +176,7 @@ function strike(attacker, defender, { counter = false } = {}) {
     if (attacker.cls === 'mage' || attacker.cls === 'shaman') sfx.fire();
     else if (attacker.range[1] > 1) sfx.bow();
     else sfx.sword();
-    if (!res.killed && (attacker.cls === 'mage' || attacker.cls === 'shaman')) {
+    if (!res.killed && ['mage', 'shaman', 'pyre', 'sovereign'].includes(attacker.cls)) {
       applyStatus(defender, 'burn', 2);
       floater(c.x, c.y - 66, '🔥 BURN', '#ff9f43', true);
       log(`${defender.name} is burning (2 dmg/turn).`);
@@ -215,7 +220,7 @@ function strike(attacker, defender, { counter = false } = {}) {
 }
 
 function attack(attacker, defender) {
-  const f = forecast(map(), S.units, attacker, defender);
+  const f = forecast(map(), S.units, attacker, defender, attacker.x, attacker.y, S.weather);
   const res = strike(attacker, defender);
   if (defender.alive && f.counter && attacker.alive) {
     strike(defender, attacker, { counter: true });
@@ -346,7 +351,7 @@ function spawnReinforcements() {
         }
       }
       if (!spot) continue;
-      const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora' };
+      const names = { brute: 'Ghor', cutthroat: 'Vex', ashbow: 'Rook', shaman: 'Mora', pyre: 'Pyre Acolyte' };
       const u = makeUnit(`r${S.mapIndex}-${S.turn}-${cls}-${spot.x}`, `${names[cls] || 'Raider'} ✦`, cls, 'enemy', spot.x, spot.y);
       S.units.push(u); fresh.push(u);
       const c = tileCenter(spot.x, spot.y);
@@ -376,7 +381,7 @@ async function runEnemyPhase() {
   await wait(650);
   for (const enemy of enemies()) {
     if (!enemy.alive || S.phase !== 'enemy') continue;
-    const plan = planEnemyMove(map(), S.units, enemy);
+    const plan = planEnemyMove(map(), S.units, enemy, S.weather);
     if (plan.holding) log('The Ash Warden holds his fort, waiting. Lure him out or storm it together.');
     if (plan.dest.x !== enemy.x || plan.dest.y !== enemy.y) {
       enemy.path = pathTo(reachableTiles(map(), S.units, enemy), plan.dest.x, plan.dest.y).slice(1);
@@ -402,7 +407,13 @@ function startPlayerPhase() {
   S.turn++;
   S.totalTurns++;
   S.phase = 'player';
-  for (const ev of tickStatuses(S.units)) {
+  const wx = weatherFor(map(), S.turn);
+  if (!S.weather || wx.id !== S.weather.id) {
+    S.weather = wx;
+    banner(`${wx.icon} ${wx.name.toUpperCase()}`, 1600);
+    log(`Weather turns: ${wx.icon} ${wx.name} — ${wx.blurb}`);
+  }
+  for (const ev of tickStatuses(S.units, S.weather.id === 'ember' ? 3 : 2)) {
     const c = tileCenter(ev.unit.x, ev.unit.y);
     floater(c.x, c.y - 52, `🔥 −${ev.damage}`, '#ff9f43', true);
     log(`${ev.unit.name} burns for ${ev.damage}${ev.killed ? ' and falls!' : ` (${ev.unit.hp}/${ev.unit.maxHp} HP)`}.`);
@@ -425,6 +436,22 @@ function startPlayerPhase() {
       log(`${u.name} rests in the Lantern Fort (+${healed} HP).`);
     }
   }
+  for (const u of S.units) { // Ember Vents erupt under anyone camping on one
+    if (!u.alive) continue;
+    const terr = terrainAt(map(), u.x, u.y);
+    if (terr.hazard) {
+      u.hp -= terr.hazard; u.flash = 1; u.shake = 1;
+      const c = tileCenter(u.x, u.y);
+      burst(c.x, c.y - 8, '#ff6b35', 24, 180);
+      floater(c.x, c.y - 56, `🌋 VENT −${terr.hazard}`, '#ff9f43', true);
+      if (u.hp <= 0) {
+        u.hp = 0; u.alive = false;
+        log(`${u.name} is consumed by an Ember Vent!`);
+        if (u.team === 'enemy') S.kills++; else S.heroesLost++;
+      } else log(`${u.name} is scorched by an Ember Vent (−${terr.hazard} HP).`);
+    }
+  }
+  if (checkEnd()) return;
   banner(`✦ PLAYER PHASE · TURN ${S.turn}`, 1300);
   sfx.turn();
   log(`— Turn ${S.turn}: your move. ${enemies().filter((e) => e.alive).length} enemies remain. —`);
@@ -532,6 +559,12 @@ window.addEventListener('keydown', (e) => {
     log(`Difficulty: ${DIFFICULTIES[S.difficulty].name} — ${DIFFICULTIES[S.difficulty].blurb} Applies from the next map/restart [R].`);
     banner(`DIFFICULTY: ${DIFFICULTIES[S.difficulty].name.toUpperCase()}`, 1400);
   }
+  else if (k === 't') {
+    S.showThreat = !S.showThreat;
+    log(S.showThreat ? '⚠ Threat overlay ON: purple tiles are where raiders can strike next phase.' : 'Threat overlay off.');
+  }
+  else if (k === 'v') saveGame();
+  else if (k === 'l') loadGame();
   else if (k === 'm') { log(toggleMute() ? 'Sound off.' : 'Sound on.'); }
   else if (k === 'h') S.help = !S.help;
   else if (k === 'r') { loadMap(S.mapIndex); log('Map restarted.'); }
@@ -540,6 +573,40 @@ window.addEventListener('keydown', (e) => {
     if (h && h.alive && !h.acted && S.phase === 'player' && !S.busy) selectUnit(h);
   }
 });
+
+// Save/load: the whole campaign state (map, turn, weather, every unit's
+// stats/status/position, surge, kills) in one localStorage slot.
+const SAVE_KEY = 'lentera-banner-save-v2';
+function saveGame() {
+  try {
+    const data = {
+      mapIndex: S.mapIndex, turn: S.turn, totalTurns: S.totalTurns,
+      combo: S.combo, kills: S.kills, heroesLost: S.heroesLost,
+      difficulty: S.difficulty,
+      units: S.units.map((u) => ({ ...u, path: undefined })),
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+    banner('💾 CAMPAIGN SAVED', 1400);
+    log(`Saved on ${map().name}, turn ${S.turn}. Press L to load it back any time.`);
+  } catch (err) { log('Save failed in this browser — the campaign continues unsaved.'); }
+}
+function loadGame() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) { log('No saved campaign yet — press V to save.'); return; }
+    const data = JSON.parse(raw);
+    S.mapIndex = clamp(data.mapIndex, 0, MAPS.length - 1);
+    S.turn = data.turn; S.totalTurns = data.totalTurns; S.combo = data.combo;
+    S.kills = data.kills; S.heroesLost = data.heroesLost;
+    S.difficulty = data.difficulty; S.phase = 'player'; S.busy = false;
+    S.selectedId = null; S.mode = 'select'; S.reach = null; S.zones = null;
+    S.units = data.units.map((u) => ({ ...u, px: u.x, py: u.y, flash: 0, shake: 0 }));
+    S.weather = weatherFor(map(), S.turn);
+    refreshIntents();
+    banner('💾 CAMPAIGN LOADED', 1400);
+    log(`Loaded ${map().name}, turn ${S.turn} — ${S.weather.icon} ${S.weather.name}.`);
+  } catch (err) { log('That save could not be read — starting fresh is safer.'); }
+}
 
 function tryAbility() {
   const u = selected();
@@ -580,6 +647,42 @@ function drawBoard(t) {
   roundRect(ctx, OX - 8, OY - 8, COLS * TILE + 16, ROWS * TILE + 16, 14); ctx.fill();
   for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
     drawTerrain(ctx, m.terrain[y][x], OX + x * TILE, OY + y * TILE, TILE, x, y, t);
+  }
+
+  // [T] threat overlay: every tile raiders can strike next phase
+  if (S.showThreat && S.phase === 'player') {
+    for (const k of enemyThreatTiles(m, S.units)) {
+      const [tx, ty] = k.split(',').map(Number);
+      tileTint(tx, ty, 'rgba(150,60,220,.34)', 'rgba(190,110,255,.55)');
+    }
+  }
+  // weather atmosphere: mist drifts, ember rain falls, ash wind streaks
+  if (S.weather && S.weather.id !== 'clear') {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(OX, OY, COLS * TILE, ROWS * TILE); ctx.clip();
+    if (S.weather.id === 'mist') {
+      ctx.fillStyle = 'rgba(220,235,255,.20)'; ctx.fillRect(OX, OY, COLS * TILE, ROWS * TILE);
+      ctx.fillStyle = 'rgba(255,255,255,.16)';
+      for (let i = 0; i < 7; i++) {
+        const mx = OX + ((i * 173 + t * 26) % (COLS * TILE + 220)) - 110;
+        ctx.beginPath(); ctx.ellipse(mx, OY + 60 + i * 78, 130, 26, 0, 0, 7); ctx.fill();
+      }
+    } else if (S.weather.id === 'ember') {
+      ctx.strokeStyle = 'rgba(255,140,60,.75)'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      for (let i = 0; i < 46; i++) {
+        const ex = OX + ((i * 97) % (COLS * TILE));
+        const ey = OY + ((i * 61 + t * 330) % (ROWS * TILE));
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - 5, ey + 15); ctx.stroke();
+      }
+    } else if (S.weather.id === 'wind') {
+      ctx.strokeStyle = 'rgba(255,240,210,.55)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+      for (let i = 0; i < 30; i++) {
+        const wxp = OX + ((i * 131 + t * 420) % (COLS * TILE + 90)) - 45;
+        const wyp = OY + ((i * 53) % (ROWS * TILE));
+        ctx.beginPath(); ctx.moveTo(wxp, wyp); ctx.lineTo(wxp + 42, wyp - 6); ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   const u = selected();
@@ -774,6 +877,11 @@ function drawPanel(t) {
   const prog = objectiveProgress(map(), S.units, S.turn);
   text(`⚠ Intent: ${intentSummary(S.intents, 1)}`, px, y, 12, '#ffb3a7', 'left', '700');
   y += 16;
+  if (S.weather) {
+    text(`${S.weather.icon} ${S.weather.name} (changes in ${nextWeatherIn(map(), S.turn)} turn${nextWeatherIn(map(), S.turn) > 1 ? 's' : ''}) · ${S.showThreat ? '⚠ Threat [T] ON' : 'Threat [T]'} · Save [V] Load [L]`,
+      px, y, 12, '#ffe9a8', 'left', '700');
+    y += 16;
+  }
   if (prog.reinforcementTurn) {
     text(`⚠ Reinforcements on turn ${prog.reinforcementTurn} — finish fast or hold the fort.`, px, y, 12, '#ffd9a8', 'left', '700');
     y += 16;
@@ -789,7 +897,7 @@ function drawPanel(t) {
   // Forecast: selected hero aiming at a hovered enemy (or vice versa).
   let fc = null, fcA = null, fcD = null;
   if (u && S.mode === 'select' && hoverUnit && hoverUnit.team === 'enemy' && inRange(map(), u, hoverUnit)) {
-    fcA = u; fcD = hoverUnit; fc = forecast(map(), S.units, u, hoverUnit);
+    fcA = u; fcD = hoverUnit; fc = forecast(map(), S.units, u, hoverUnit, u.x, u.y, S.weather);
   } else if (u && S.mode === 'ability' && S.hover && abilityAimValid(u, S.hover.x, S.hover.y) && u.cls !== 'cleric') {
     const victims = abilityTiles(u, S.hover.x, S.hover.y)
       .map((tile) => unitAt(S.units, tile.x, tile.y)).filter((v) => v && v.team === 'enemy');
@@ -905,7 +1013,7 @@ function drawBottomBar() {
         ? `${selected().name} selected: blue = move (number = cost), red = attack range, white dots = path. Hover an enemy for the forecast, then click to strike.`
         : 'Click a hero (or press 1–5 / Tab). Blue tiles = movement, red zone = attack range. Forest & hills protect you — check the forecast before striking!';
   wrap(hint, 24, H - 40, 900, 14.5, '#e6f2ff', 19, '600');
-  text(`Map ${S.mapIndex + 1}/${MAPS.length} · Kills ${S.kills} · Surge ${S.combo}/100`, W - 24, H - 28, 14, '#8fb6dd', 'right', '700');
+  text(`Map ${S.mapIndex + 1}/${MAPS.length} · ${S.weather ? S.weather.icon + ' ' + S.weather.name : ''} · Kills ${S.kills} · Surge ${S.combo}/100`, W - 24, H - 28, 14, '#8fb6dd', 'right', '700');
 }
 
 function drawBanner(now) {
@@ -929,7 +1037,7 @@ function drawOverlay(t) {
     ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2.4; ctx.stroke();
     text('✦ HOW TO PLAY — LENTERA BANNER', W / 2, 80, 27, '#ffd166', 'center', '800');
     const lines = [
-      ['Goal', 'Win all 4 maps: bridge, ambush, Ember Gate, Lanternfall Keep. Boss maps end when the boss falls.'],
+      ['Goal', 'Win all 5 maps: bridge, ambush, Ember Gate, Lanternfall Keep, Dawn of the First Lantern. Boss maps end when the boss falls.'],
       ['Your turn', 'Each hero acts once: move (blue tiles), then attack (red reticle), use an ability ✦, or Wait. End Turn [E] when done.'],
       ['Forecast', 'Hover an enemy before striking: damage, hit %, crit %, and whether they counter. No surprises.'],
       ['Terrain', 'Pinewood +1 DEF & −20% to be hit · Ember Hill +2 DEF & +1 range · Lantern Fort +3 DEF & heals · River blocks, bridge crosses.'],
@@ -938,7 +1046,8 @@ function drawOverlay(t) {
       ['Flank & status', 'An ally beside your target = flanking (+2 dmg, +10% hit). Hills give high ground. Fire burns, Sky Volley roots, Mend cleanses + shields.'],
       ['Intent & surge', 'Red arrows telegraph exactly who each raider will strike — move them out of reach! Hits charge Banner Surge [B]: heal, shield, refresh abilities. Reinforcements are announced by turn.'],
       ['Enemy AI', 'Raiders focus your wounded and fragile heroes, take flanks, spread burn, prefer cover, and avoid shielded heroes and bad counters.'],
-      ['Keys', 'Arrows + Enter · 1–5 select · Tab next · Q ability · B surge · G difficulty · W wait · E end turn · Esc undo · H help · M mute · R restart. Heroes promote at level 3.'],
+      ['Weather & threat', 'Weather turns every 2 turns: Dawn Clear heroes +5% hit · Lantern Mist ranged −12% · Ember Rain magic +2 & burn 3 · Ash Wind arrows −15%, charges +2. Press T: purple = every tile raiders can strike next phase. Adjacent allies bond: +5% hit, +3% crit. Ember Vents erupt for 3 — never camp on one.'],
+      ['Keys', 'Arrows + Enter · 1–5 select · Tab next · Q ability · B surge · T threat · V save · L load · G difficulty · W wait · E end turn · Esc undo · H help · M mute · R restart. Heroes promote at level 3.'],
     ];
     let y = 116;
     for (const [head, body] of lines) {
@@ -979,7 +1088,7 @@ function drawOverlay(t) {
         addButton(cx - 150, 424, 300, 52, `▶ ${MAPS[S.mapIndex + 1].name.split('·')[1].trim()} →`,
           () => loadMap(S.mapIndex + 1, heroes()), { primary: true, size: 17 });
       } else {
-        wrap('The Ash Keeper is defeated, the river road is safe, and every lantern along the bridge '
+        wrap('The Cinder Sovereign is defeated, the First Lantern burns again, and every lantern along the bridge '
           + 'burns bright again. Thank you for playing Lentera Banner!', cx - 270, 372, 540, 16, '#e6f2ff', 23);
         addButton(cx - 140, 458, 280, 52, '↻ Play campaign again',
           () => { S.kills = 0; S.heroesLost = 0; loadMap(0); }, { primary: true, size: 17 });
@@ -1008,6 +1117,8 @@ function stageShot(name) {
     bramC.level = 3; applyPromotion(bramC); applyStatus(bramC, 'shield', 2);
     applyStatus(S.units.find((u) => u.id === 'e0-0'), 'burn', 2);
     S.combo = 72;
+    S.showThreat = true;
+    S.weather = weatherFor(map(), 3);
     const sinta = S.units.find((u) => u.id === 'sinta');
     sinta.level = 2;
     selectUnit(sinta);
@@ -1039,37 +1150,37 @@ function stageShot(name) {
       '✦ Banner Surge READY [B] — reinforcements arrive turn 3!',
     ];
   } else if (name === 'boss') {
-    loadMap(3);
+    loadMap(4);
     S.turn = 5; S.phase = 'player'; S.combo = 100;
+    S.weather = { id: 'ember', icon: '🌋', name: 'Ember Rain', blurb: 'Magic +2 damage, burn ticks for 3.' };
+    S.showThreat = true;
     place('bram', 5, 2, 24); place('sinta', 3, 2); place('laras', 3, 5, 14);
     place('tio', 4, 6); place('dimas', 5, 5, 18);
     const bram = S.units.find((u) => u.id === 'bram');
     bram.guardTurns = 1; bram.level = 4; applyPromotion(bram); applyStatus(bram, 'shield', 2);
     heroes().forEach((h) => { if (h.level < 3) h.level = 3; applyPromotion(h); });
-    place('e3-0', 6, 2, 41); place('e3-1', 6, 4, 16); place('e3-3', 8, 2);
-    place('e3-4', 8, 5); place('e3-5', 7, 5, 11);
-    applyStatus(S.units.find((u) => u.id === 'e3-0'), 'burn', 2);
-    S.units.find((u) => u.id === 'e3-2').alive = false;
-    S.units.find((u) => u.id === 'e3-6').alive = false;
-    S.units.find((u) => u.id === 'e3-7').alive = false;
+    place('e4-0', 6, 2, 49); place('e4-3', 6, 4, 16); place('e4-4', 8, 2);
+    place('e4-5', 8, 5); place('e4-6', 7, 5, 11); place('e4-1', 8, 1); place('e4-2', 9, 6);
+    applyStatus(S.units.find((u) => u.id === 'e4-0'), 'burn', 2);
+    S.units.find((u) => u.id === 'e4-7').alive = false;
     selectUnit(bram);
     S.hover = { x: 6, y: 2 }; S.cursor = S.hover;
     S.banner = '';
     S.log = [
-      'Map 4: the Ash Keeper hoards every stolen lantern. 🔥 He burns!',
-      '⚠ Intent: Keeper targets Bram — Shield Wall + shield bubble up.',
-      '✦ Surge READY [B]. Flank him: +2 dmg, +10% hit. Finish together!',
+      'Map 5: 🌋 Ember Rain — magic +2, burn ticks 3. Sovereign burns!',
+      '⚠ Purple [T] = every tile raiders can strike. Bonded Bram holds.',
+      '✦ Surge READY [B]. Flank her: +2 dmg, +10% hit. Take the First Lantern!',
     ];
   } else if (name === 'victory') {
-    loadMap(3);
-    S.turn = 7; S.totalTurns = 24; S.kills = 31; S.combo = 64;
+    loadMap(4);
+    S.turn = 8; S.totalTurns = 31; S.kills = 39; S.combo = 64;
     place('bram', 5, 3, 17); place('sinta', 4, 2); place('laras', 4, 5, 11);
     place('tio', 5, 6); place('dimas', 6, 4, 14);
     for (const e of enemies()) e.alive = false;
     heroes().forEach((h, i) => { h.level = 3 + (i % 3); applyPromotion(h); });
     S.phase = 'victory';
     S.banner = '';
-    S.log = ['The Ash Keeper falls. All 4 maps clear — campaign complete! ✦'];
+    S.log = ['The Cinder Sovereign falls. All 5 maps clear — First Lantern relit! ✦'];
   }
   refreshIntents();
   window.__shotReady = true;
