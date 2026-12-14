@@ -1,4 +1,6 @@
-// Lentera Banner — data: terrain, unit classes, and the three campaign maps.
+// Lentera Banner — data: terrain, unit classes, and the four campaign maps
+// (bridge, ambush, Ember Gate, Lanternfall Keep), each with timed
+// reinforcements the player is warned about before they arrive.
 // Every name, class and map here is invented for this game.
 
 export const COLS = 12;
@@ -81,6 +83,12 @@ export const CLASSES = {
     ability: { name: 'Gate Slam', cd: 3, desc: 'Shakes the whole fort.' },
     blurb: 'Boss of the Ember Gate. Defeat him to win.',
   },
+  keeper: {
+    title: 'The Ash Keeper', icon: '♜', hp: 58, atk: 15, def: 8, spd: 7, skl: 10, move: 5, range: [1, 2],
+    color: '#241f2e', accent: '#ffb703',
+    ability: { name: 'Lanternfall', cd: 3, desc: 'Calls burning ash down on the whole keep yard.' },
+    blurb: 'Final boss of Lanternfall Keep. Burns heroes, summons raiders.',
+  },
 };
 
 export const HEROES = [
@@ -135,6 +143,9 @@ export const MAPS = [
       ['ashbow', 2, 1], ['ashbow', 9, 1], ['cutthroat', 1, 4], ['cutthroat', 10, 4],
       ['brute', 5, 2], ['shaman', 6, 1], ['brute', 3, 3], ['cutthroat', 8, 3],
     ],
+    reinforcements: [
+      { turn: 3, units: [['cutthroat', 0, 0], ['ashbow', 11, 0]], warn: 'Horns in the pines — reinforcements arrive turn 3!' },
+    ],
   },
   {
     name: 'Map 3 · The Ember Gate',
@@ -155,6 +166,34 @@ export const MAPS = [
     enemies: [
       ['warden', 6, 3], ['brute', 5, 4], ['brute', 7, 5], ['ashbow', 8, 2],
       ['shaman', 8, 6], ['cutthroat', 5, 1], ['cutthroat', 9, 4],
+    ],
+    reinforcements: [
+      { turn: 4, units: [['brute', 11, 8], ['shaman', 11, 0]], warn: 'Ash drums — gate reinforcements arrive turn 4!' },
+    ],
+  },
+  {
+    name: 'Map 4 · Lanternfall Keep',
+    objective: 'Defeat the Ash Keeper',
+    intro: 'The Keeper hoards every stolen lantern in his keep. Watch the intent arrows, flank him, and spend your Banner Surge when the yard fills.',
+    terrain: [
+      '..f..FF...f.',
+      '.h...FF..h..',
+      '....f....f..',
+      '..s...bb..s.',
+      '.rr..wbbw...',
+      '....h.ww..f.',
+      '.f....ww....',
+      '..h...bb..h.',
+      '....f.bb....',
+    ],
+    heroes: [[0, 1, 4], [1, 0, 3], [2, 0, 5], [3, 1, 6], [4, 1, 2]],
+    enemies: [
+      ['keeper', 6, 1], ['brute', 5, 3], ['brute', 8, 3], ['ashbow', 9, 1],
+      ['shaman', 8, 5], ['cutthroat', 9, 6], ['cutthroat', 5, 6], ['ashbow', 10, 4],
+    ],
+    reinforcements: [
+      { turn: 3, units: [['cutthroat', 11, 8], ['brute', 11, 2]], warn: 'Keep bells — reinforcements arrive turn 3!' },
+      { turn: 5, units: [['shaman', 0, 0], ['ashbow', 11, 0]], warn: 'Ash on the wind — more raiders turn 5!' },
     ],
   },
 ];
