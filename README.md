@@ -6,7 +6,9 @@
 
 **Lentera Banner — Emberfall Tactics**: a complete, original turn-based
 tactics game. Five heroes hold a lantern-lit river road against the Ash
-raiders across three hand-built maps, ending with a boss in a fort.
+raiders across **four hand-built maps** — bridge, pinewood ambush, the
+Ember Gate, and Lanternfall Keep — with two bosses, telegraphed enemy
+intent, status effects, reinforcements, promotions and three difficulties.
 
 ## How to play
 
@@ -26,13 +28,26 @@ raiders across three hand-built maps, ending with a boss in a fort.
   the Ember Mage (Ember Nova cross, magic halves cover), Tio the Dawn
   Cleric (Mend heals 14), Dimas the River Lancer (move 7, Piercing Charge
   through a line of 3).
-- **Enemy AI** scores every reachable attack: it focuses your wounded and
-  fragile heroes, prefers defensive terrain, and avoids bad counters.
-  Bait raiders onto open ground; never leave Sinta or Laras in melee.
-- **Campaign**: Bridge of Lanterns → Pinewood Ambush → The Ember Gate.
-  Heroes gain XP, level up (+HP/ATK/SKL), keep levels between maps and heal.
-  Map 3 ends when the Ash Warden (46 HP, range 1–2) falls. Victory screen
-  rates you 1–3 stars; defeat lets you retry the map.
+- **Enemy intent is telegraphed**: red ⚠ arrows (☠ = lethal) show exactly
+  who each raider plans to strike next phase, computed by the same AI that
+  will move them — reposition the target and the plan collapses. The AI
+  scores every reachable attack: it focuses your wounded and fragile
+  heroes, takes flanks, spreads burn, prefers defensive terrain, and avoids
+  shielded heroes and bad counters.
+- **Flanking, high ground, status**: an ally beside your target grants
+  +2 damage/+10% hit; attacking downhill from a hill adds +1/+5%. Fire
+  **burns** 🔥 (2 dmg/turn), Sky Volley **roots** 🌿 (movement halved),
+  Mend cleanses and **shields** 🛡 (−4 damage, visible bubble).
+- **Banner Surge combo**: hits, crits, kills, abilities and heals charge
+  the meter; at 100, press **B** to heal every hero, shield and cleanse
+  them, and refresh all ability cooldowns.
+- **Campaign**: Bridge of Lanterns → Pinewood Ambush → The Ember Gate →
+  Lanternfall Keep. Timed **reinforcements** are announced by turn before
+  they arrive. Heroes gain XP, level up, **promote 👑 at level 3** (Banner
+  Paladin, Storm Kite, Ember Archmage, Dawn Hierophant, River Champion),
+  and keep levels between maps. Bosses: the Ash Warden (46 HP) and the
+  Ash Keeper (58 HP). Three difficulties (**G**: Story/Normal/Ashen);
+  victory rates your campaign (stars + title); defeat lets you retry.
 - Turn-order bar (by speed), unit cards with full stats, battle log,
   synthesized WebAudio music + combat sounds (**M** mute), help (**H**),
   restart (**R**), full keyboard play (arrows + Enter).
@@ -48,7 +63,9 @@ Static files only, no network, no assets — all art is canvas paths and all
 sound is WebAudio synthesis. Source is split by job: `game/src/data.js`
 (terrain, classes, maps), `game/src/engine.js` (pathfinding, ranges,
 forecast, damage, enemy AI), `game/src/art.js` (terrain + unit silhouettes),
-`game/src/audio.js` (synthesized music/SFX), `game/src/main.js` (state,
+`game/src/systems.js` (intent, status, surge, promotions, difficulties,
+reinforcements, rating), `game/src/audio.js` (synthesized music/SFX),
+`game/src/main.js` (state,
 input, phases, HUD, screenshots staging).
 
 ---
